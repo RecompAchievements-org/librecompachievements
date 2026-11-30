@@ -7,6 +7,7 @@ target_compile_definitions(rca_doctest INTERFACE DOCTEST_CONFIG_USE_STD_HEADERS)
 add_executable(rca_tests
     encoding_test.cpp
     hmac_test.cpp
+    json_test.cpp
     main.cpp
     random_test.cpp
     sha256_test.cpp

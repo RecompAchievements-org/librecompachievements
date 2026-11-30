@@ -60,7 +60,7 @@ online session can stay hardcore; unlocks from a session played fully offline sy
 | Path | Purpose |
 |---|---|
 | `include/rca/` | Public C API. Only plain C types and functions, marked `RCA_API`; no C++ types cross it |
-| `src/` | Implementation in C++17, in namespace `rca`: `crypto/` (SHA-256, HMAC-SHA256), `encoding` (base64url, hex), `random` (OS secure randomness, nonces, UUIDs), `signing` (game keys and request signatures), `transport/` (HTTP: WinHTTP on Windows, libcurl loaded at runtime elsewhere, and the adapter for a game's own `rca_transport`), `api.cpp` (the public C functions). Everything but the public API is built as the `rca_core` object library, linked into the SDK and directly into the tests (a shared SDK exports only `rca_*`) |
+| `src/` | Implementation in C++17, in namespace `rca`: `crypto/` (SHA-256, HMAC-SHA256), `encoding` (base64url, hex), `json` (strict RFC 8259 reader and writer), `random` (OS secure randomness, nonces, UUIDs), `signing` (game keys and request signatures), `transport/` (HTTP: WinHTTP on Windows, libcurl loaded at runtime elsewhere, and the adapter for a game's own `rca_transport`), `api.cpp` (the public C functions). Everything but the public API is built as the `rca_core` object library, linked into the SDK and directly into the tests (a shared SDK exports only `rca_*`) |
 | `cmake/` | Warning flags, the `version.h` template, and the package config template |
 | `tests/` | doctest unit tests, a C header test, and `tests/package` (an installed-package consumer) |
 | `examples/` | Example programs that use the SDK |
@@ -92,6 +92,10 @@ the `asan`, `tsan`, and `tidy` presets when changing threads, memory handling, o
   `tests/curl_abi_test.cpp`.
 - When the mock server changes, keep it matching recompachievements-web's `docs/sdk-protocol.md`;
   test-only endpoints stay under `/__mock/`.
+- **JSON:** the SDK has its own reader and writer (`src/json.hpp`) instead of a vendored library,
+  whose global C symbols could clash with one the game links. It is strict (RFC 8259, valid UTF-8,
+  nesting capped at 32) and locale-independent; whole numbers are exact, others approximate (the
+  protocol only uses whole numbers).
 - **Cryptography:** the SDK implements only SHA-256 and HMAC-SHA256 (`src/crypto/`), each tested
   against the official NIST and RFC 4231 vectors and the protocol's worked signing example. Ask
   before adding any other primitive. Key material is wiped with `secure_zero` when no longer
