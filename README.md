@@ -3,9 +3,9 @@
 C/C++ client SDK for [RecompAchievements](https://recompachievements.org/): achievement tracking
 for native static recompilations.
 
-> 🚧 **Status: in development, heading to Alpha v1.0.** The build, packaging, and CI are in place;
-> the SDK only reports its version so far. Linking a player's account, sessions, unlocks, offline
-> play, and presence come next. The API may change during the alpha.
+> 🚧 **Status: in development, heading to Alpha v1.0.** The build, packaging, CI, request signing,
+> and networking are in place; linking a player's account, sessions, unlocks, offline play, and
+> presence come next. The API may change during the alpha.
 
 The SDK is written in C++17 and exposes a plain C API (`include/rca/rca.h`), so any C or C++
 recomp can use it. It builds on Windows, Linux (including the Steam Deck), and macOS. It talks to
@@ -38,6 +38,15 @@ On Windows, use the `msvc` preset (Visual Studio) for all three commands.
 Add `-DBUILD_SHARED_LIBS=ON` to the configure step for a shared library instead of a static one.
 Format C and C++ files with `clang-format` 23 (`.clang-format`) before opening a pull request.
 
+The tests include a networking test against a mock of the platform's API
+([`tools/mock-server/mock_server.py`](tools/mock-server/mock_server.py), Python 3.8+ standard
+library only); CMake skips it when Python isn't found. To run the mock server on its own, for
+example while trying the SDK by hand:
+
+```bash
+python3 tools/mock-server/mock_server.py --port 8080   # serves http://127.0.0.1:8080/api/sdk/v1
+```
+
 ## Using the SDK in a recomp
 
 With CMake, add the SDK as a subdirectory (or with `FetchContent`) and link its target:
@@ -51,6 +60,23 @@ Or install it (`cmake --install build/release --prefix <dir>`) and use
 `find_package(librecompachievements 1 REQUIRED)` with the same `rca::rca` target. A full
 integration guide comes with the SDK's first features.
 
+### Networking
+
+The SDK sends HTTPS requests with what the operating system already has, so a recomp bundles no
+TLS library:
+
+| Platform | HTTP stack |
+|---|---|
+| Windows | WinHTTP (part of Windows) |
+| Linux, Steam Deck | The system libcurl (`libcurl.so.4` or `libcurl-gnutls.so.4`), loaded when first needed |
+| macOS | The system libcurl (part of macOS), loaded when first needed |
+
+The SDK never links libcurl at build time: a game starts and plays normally on a Linux system
+without it, only without achievements. A game that already has an HTTP client can supply its own
+instead through `rca_transport` in `include/rca/transport.h`. Either way, the SDK only sends
+requests over HTTPS (plain HTTP only to `localhost`, for development), checks certificates, and
+never follows redirects.
+
 ## Repository structure
 
 ```
@@ -61,6 +87,7 @@ librecompachievements/
 ├── tests/              # Unit tests (doctest), a C header test, and an install test (tests/package)
 ├── examples/           # Example programs that use the SDK
 ├── third_party/        # Vendored libraries, listed with versions and licenses in its README
+├── tools/mock-server/  # Mock of the platform's SDK API, for tests and local development
 ├── CMakePresets.json   # Build, test, sanitizer, and lint presets
 └── .github/workflows/  # CI
 ```

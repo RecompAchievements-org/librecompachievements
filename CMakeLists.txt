@@ -26,9 +26,12 @@ endif()
 
 include(GNUInstallDirs)
 include(GenerateExportHeader)
+# Threads: the SDK's own thread, and std::call_once (glibc before 2.34 needs libpthread for both).
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
 include("${PROJECT_SOURCE_DIR}/cmake/CompilerWarnings.cmake")
 
-set(RCA_GENERATED_INCLUDE_DIR "${PROJECT_BINARY_DIR}/include")
+set(RCA_GENERATED_INCLUDE_DIR "${PROJECT_BINARY_DIR}/generated")
 configure_file(cmake/version.h.in "${RCA_GENERATED_INCLUDE_DIR}/rca/version.h" @ONLY)
 
 # The SDK's internals, built once and linked into both the library and the tests. The tests need
@@ -38,25 +41,40 @@ add_library(rca_core OBJECT
     src/crypto/sha256.cpp
     src/encoding.cpp
     src/random.cpp
-    src/signing.cpp)
+    src/signing.cpp
+    src/transport/transport.cpp)
+if(WIN32)
+    target_sources(rca_core PRIVATE src/transport/winhttp_transport.cpp)
+else()
+    target_sources(rca_core PRIVATE src/transport/curl_transport.cpp)
+endif()
 target_compile_features(rca_core PUBLIC cxx_std_17)
-target_include_directories(rca_core PUBLIC "${PROJECT_SOURCE_DIR}/src")
+target_include_directories(rca_core PUBLIC
+    "${PROJECT_SOURCE_DIR}/src"
+    "${PROJECT_SOURCE_DIR}/include"
+    "${RCA_GENERATED_INCLUDE_DIR}")
 set_target_properties(rca_core PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON
     POSITION_INDEPENDENT_CODE ON)
 if(WIN32)
     target_compile_definitions(rca_core PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-    target_link_libraries(rca_core PUBLIC bcrypt)
+    target_link_libraries(rca_core PUBLIC bcrypt winhttp)
+else()
+    target_link_libraries(rca_core PUBLIC ${CMAKE_DL_LIBS})
 endif()
+target_link_libraries(rca_core PUBLIC Threads::Threads)
 rca_set_warnings(rca_core)
 
 add_library(rca
-    src/version.cpp
+    src/api.cpp
     $<TARGET_OBJECTS:rca_core>)
 add_library(rca::rca ALIAS rca)
+target_link_libraries(rca PRIVATE Threads::Threads)
 if(WIN32)
-    target_link_libraries(rca PRIVATE bcrypt)
+    target_link_libraries(rca PRIVATE bcrypt winhttp)
+else()
+    target_link_libraries(rca PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 target_compile_features(rca PUBLIC c_std_99 PRIVATE cxx_std_17)
