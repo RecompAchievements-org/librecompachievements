@@ -156,6 +156,10 @@ class WinHttpTransport final : public Transport {
 
         const int timeout_ms = static_cast<int>(request.timeout.count());
         WinHttpSetTimeouts(handle.get(), timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+        // Waiting for the response headers has its own timeout, 90 seconds unless set.
+        DWORD response_timeout_ms = static_cast<DWORD>(timeout_ms);
+        WinHttpSetOption(handle.get(), WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+                         &response_timeout_ms, sizeof(response_timeout_ms));
         DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         WinHttpSetOption(handle.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirects,
                          sizeof(redirects));

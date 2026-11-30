@@ -19,5 +19,7 @@ Checks: >
 CheckOptions:
   # Plain data structs with a helper method keep their public fields.
   misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
+  # Public headers must stay valid C, which has no `using`.
+  modernize-use-using.IgnoreExternC: true
 HeaderFilterRegex: '.*/(include/rca|src)/.*'
 FormatStyle: file

@@ -31,7 +31,7 @@ set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 include("${PROJECT_SOURCE_DIR}/cmake/CompilerWarnings.cmake")
 
-set(RCA_GENERATED_INCLUDE_DIR "${PROJECT_BINARY_DIR}/include")
+set(RCA_GENERATED_INCLUDE_DIR "${PROJECT_BINARY_DIR}/generated")
 configure_file(cmake/version.h.in "${RCA_GENERATED_INCLUDE_DIR}/rca/version.h" @ONLY)
 
 # The SDK's internals, built once and linked into both the library and the tests. The tests need

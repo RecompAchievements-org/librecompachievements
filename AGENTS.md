@@ -75,7 +75,8 @@ the `asan`, `tsan`, and `tidy` presets when changing threads, memory handling, o
 
 - The version is set in the root `CMakeLists.txt` (`project(VERSION …)` and
   `RCA_VERSION_PRERELEASE`); `rca/version.h` and `rca/export.h` are generated into the build
-  folder, never committed.
+  folder's `generated/rca/` (outside any `include/rca/` path, so clang-tidy skips them), never
+  committed.
 - The oldest supported toolchain is the Steam Runtime's (GCC 10, CMake 3.25; CI checks it). C++17
   only: no C++20 features. Public headers stay valid C99.
 - Internal headers are `.hpp` files with include guards (`RCA_<PATH>_HPP`); new sources go into
