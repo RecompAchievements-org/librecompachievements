@@ -8,9 +8,15 @@ Shared rules for any AI coding agent working in this repository. Agent rules liv
 `librecompachievements` is the C/C++ client SDK of [RecompAchievements](https://recompachievements.org/),
 a community achievement-tracking platform for **native static recompilations and PC ports**. Recomps
 embed the SDK and call the platform's game-client API (`/api/sdk/v1/...`), which lives in
-[recompachievements-web](https://github.com/RecompAchievements-org/recompachievements-web). That
-repository's `docs/achievement-system.md` is the reference for sets, hardcore rules, scoring, and
-SDK operations; the SDK must follow it.
+[recompachievements-web](https://github.com/RecompAchievements-org/recompachievements-web). Two
+documents there are the SDK's references, and it must follow both:
+
+- [`docs/sdk-protocol.md`](https://github.com/RecompAchievements-org/recompachievements-web/blob/main/docs/sdk-protocol.md) — **the contract the SDK implements**: every endpoint,
+  request and response field, request signing, error code (with the SDK's action for each), and
+  versioning. A change the SDK needs goes into that document first, in its own web PR, before the
+  SDK code (RULE-003).
+- [`docs/achievement-system.md`](https://github.com/RecompAchievements-org/recompachievements-web/blob/main/docs/achievement-system.md) — the rules behind it: sets, hardcore and softcore,
+  offline play, and scoring.
 
 **Launch target: bbport** (Bloodborne, `bbport-pc` in the catalog) is the first recomp the SDK will
 support and its reference integration. Check every SDK decision against it:
@@ -36,12 +42,15 @@ online session can stay hardcore; unlocks from a session played fully offline sy
 - **No personal or account email addresses.** The only public addresses are
   `contact@recompachievements.org` (general, legal, takedowns) and
   `security@recompachievements.org` (vulnerabilities).
-- **Unlocks must not be forgeable.** SDK requests are signed with a per-game secret and checked by
+- **Unlocks must not be forgeable.** Every SDK request is signed with the game key and checked by
   the server. Never weaken, skip, or make the signing optional, even for testing; use test fixtures
-  instead.
+  instead. Sign each request when it is sent, never when it is queued, so a replaced key doesn't
+  strand queued unlocks.
 - **No defense details in docs.** Docs never describe how abuse protection works: no limits,
   thresholds, time windows, queue acceptance rules, anti-cheat methods, or heuristics. Say only
-  that a feature is protected (e.g. "signed"); the details live in code and private notes.
+  that a feature is protected (e.g. "signed"); the details live in code and private notes. The
+  signing format itself is protocol and is documented in `docs/sdk-protocol.md`; security never
+  relies on it being secret.
 - **License is `MIT OR Apache-2.0`.** Every dependency must allow the SDK to be shipped under
   both licenses and inside GPL-2.0 recomps: no copyleft, proprietary, "non-commercial only", or
   Apache-2.0-only dependencies. Flag any dependency before adding it.
@@ -218,8 +227,18 @@ instruments, like an editor or a compiler.
 ## Domain vocabulary
 
 - **Recomp** — a native port produced by static recompilation of a console game.
-- **Game** — a recomp registered on the platform, identified by `slug` (e.g. `bbport-pc`).
-- **Achievement** — `api_key_name` (e.g. `BOSS_GASCOIGNE`) is the identifier the SDK sends.
+- **Game** — a recomp registered on the platform. The SDK identifies it by its permanent `gameId`
+  (a UUID), never by its `slug` (e.g. `bbport-pc`), which can be renamed and only appears in the
+  `User-Agent`.
+- **Game key** — the game's secret signing key (`rca_gk_…`), compiled only into its release builds
+  and never committed; development builds use a development key. Keys can be replaced: a retired key
+  answers `key_revoked`.
+- **Achievement** — `apiKeyName` (e.g. `BOSS_GASCOIGNE`) is the identifier the SDK sends; it never
+  changes once its set is published.
+- **Device link** — how a player connects a game to their account: the game shows a short code,
+  the player approves it on the website, and the game receives a **player token** for that game
+  only (`rca_pt_…`). The SDK stores it in the OS per-user data folder and never logs it.
+- **Party** — the co-op sessions of one run, grouped by a `partyId` the host game generates.
 - **Session** — one player playing one game, started by the SDK; records the build, toggles, and
   mods that decide whether each unlock is hardcore.
 - **Hardcore / softcore** — an unlock is hardcore only when its session started online with a

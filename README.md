@@ -4,11 +4,14 @@ C/C++ client SDK for [RecompAchievements](https://recompachievements.org/): achi
 for native static recompilations.
 
 > 🚧 **Status: in development, heading to Alpha v1.0.** The build, packaging, and CI are in place;
-> the SDK only reports its version so far. Logging in, sessions, unlocks, offline play, and
-> presence come next. The API may change during the alpha.
+> the SDK only reports its version so far. Linking a player's account, sessions, unlocks, offline
+> play, and presence come next. The API may change during the alpha.
 
 The SDK is written in C++17 and exposes a plain C API (`include/rca/rca.h`), so any C or C++
-recomp can use it. It builds on Windows, Linux (including the Steam Deck), and macOS.
+recomp can use it. It builds on Windows, Linux (including the Steam Deck), and macOS. It talks to
+the platform through the protocol in
+[`docs/sdk-protocol.md`](https://github.com/RecompAchievements-org/recompachievements-web/blob/main/docs/sdk-protocol.md)
+in recompachievements-web; recomps only call the SDK's C functions.
 
 ## Building
 
