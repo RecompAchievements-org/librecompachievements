@@ -16,3 +16,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
   library it loads.
 - CI on Linux (GCC and Clang), the Steam Runtime, macOS, and Windows, with sanitizers, clang-tidy,
   and clang-format checks.
+- `rca_result` and `rca_result_string()`.
+- HTTPS through the operating system: WinHTTP on Windows, the system libcurl on Linux, the Steam
+  Deck, and macOS (loaded at runtime, never linked). Games can supply their own HTTP client with
+  `rca_transport` (`rca/transport.h`).

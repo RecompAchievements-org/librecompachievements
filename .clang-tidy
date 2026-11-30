@@ -16,5 +16,8 @@ Checks: >
   -modernize-use-trailing-return-type,
   -readability-identifier-length,
   -readability-magic-numbers
+CheckOptions:
+  # Plain data structs with a helper method keep their public fields.
+  misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
 HeaderFilterRegex: '.*/(include/rca|src)/.*'
 FormatStyle: file
