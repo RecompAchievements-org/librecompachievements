@@ -20,9 +20,7 @@ std::string_view platform_name();
 // "x86_64", "arm64", or "unknown".
 std::string_view architecture_name();
 
-/** The User-Agent the SDK sends: SDK version, platform and architecture, then the game. The spec
- *  names the game by slug; the SDK only knows its ID, which identifies it just as well in logs.
-**/
+// The User-Agent the SDK sends: SDK version, platform and architecture, then game ID and version.
 std::string user_agent(std::string_view game_id, std::string_view game_version);
 
 // True for a UUID in its 8-4-4-4-12 hexadecimal form.

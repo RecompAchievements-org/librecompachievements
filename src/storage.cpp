@@ -1,10 +1,15 @@
 #include "storage.hpp"
 
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <system_error>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <cstdlib>
+#endif
 
 namespace rca::storage {
 namespace {
@@ -20,13 +25,32 @@ fs::path from_utf8(std::string_view text) {
     return fs::u8path(text.begin(), text.end());
 }
 
-std::optional<std::string> environment(const char* name) {
+#ifdef _WIN32
+/** An environment variable as a path. Read in UTF-16, so folders with non-ASCII names (such as
+ *  C:\Users\José) come out right, which getenv's legacy code page would not.
+**/
+std::optional<fs::path> environment_path(const wchar_t* name) {
+    const DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
+    if (size <= 1) {
+        return std::nullopt;
+    }
+    std::wstring value(size, L'\0');
+    const DWORD length = GetEnvironmentVariableW(name, value.data(), size);
+    if (length == 0 || length >= size) {
+        return std::nullopt;
+    }
+    value.resize(length);
+    return fs::path(value);
+}
+#else
+std::optional<fs::path> environment_path(const char* name) {
     const char* value = std::getenv(name); // NOLINT(concurrency-mt-unsafe): read-only use.
     if (value == nullptr || *value == '\0') {
         return std::nullopt;
     }
-    return std::string(value);
+    return from_utf8(value);
 }
+#endif
 
 fs::path game_folder(const std::string& data_folder, const std::string& game_id) {
     return from_utf8(data_folder) / from_utf8(game_id);
@@ -39,26 +63,26 @@ std::optional<std::string> data_folder(std::string_view configured) {
         return std::string(configured);
     }
 #ifdef _WIN32
-    const std::optional<std::string> base = environment("LOCALAPPDATA");
+    const std::optional<fs::path> base = environment_path(L"LOCALAPPDATA");
     if (!base) {
         return std::nullopt;
     }
-    return (from_utf8(*base) / kFolderName).u8string();
+    return (*base / kFolderName).u8string();
 #elif defined(__APPLE__)
-    const std::optional<std::string> home = environment("HOME");
+    const std::optional<fs::path> home = environment_path("HOME");
     if (!home) {
         return std::nullopt;
     }
-    return (from_utf8(*home) / "Library" / "Application Support" / kFolderName).u8string();
+    return (*home / "Library" / "Application Support" / kFolderName).u8string();
 #else
-    if (const std::optional<std::string> data_home = environment("XDG_DATA_HOME")) {
-        return (from_utf8(*data_home) / kFolderName).u8string();
+    if (const std::optional<fs::path> data_home = environment_path("XDG_DATA_HOME")) {
+        return (*data_home / kFolderName).u8string();
     }
-    const std::optional<std::string> home = environment("HOME");
+    const std::optional<fs::path> home = environment_path("HOME");
     if (!home) {
         return std::nullopt;
     }
-    return (from_utf8(*home) / ".local" / "share" / kFolderName).u8string();
+    return (*home / ".local" / "share" / kFolderName).u8string();
 #endif
 }
 
