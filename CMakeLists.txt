@@ -37,12 +37,15 @@ configure_file(cmake/version.h.in "${RCA_GENERATED_INCLUDE_DIR}/rca/version.h" @
 # The SDK's internals, built once and linked into both the library and the tests. The tests need
 # them directly because a shared library exports only the public rca_* functions.
 add_library(rca_core OBJECT
+    src/client.cpp
     src/crypto/hmac.cpp
     src/crypto/sha256.cpp
     src/encoding.cpp
     src/json.cpp
+    src/protocol.cpp
     src/random.cpp
     src/signing.cpp
+    src/storage.cpp
     src/transport/transport.cpp)
 if(WIN32)
     target_sources(rca_core PRIVATE src/transport/winhttp_transport.cpp)

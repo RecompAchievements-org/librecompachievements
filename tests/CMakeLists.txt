@@ -5,6 +5,8 @@ target_include_directories(rca_doctest SYSTEM INTERFACE "${PROJECT_SOURCE_DIR}/t
 target_compile_definitions(rca_doctest INTERFACE DOCTEST_CONFIG_USE_STD_HEADERS)
 
 add_executable(rca_tests
+    api_test.cpp
+    client_test.cpp
     encoding_test.cpp
     hmac_test.cpp
     json_test.cpp
@@ -34,7 +36,7 @@ endif()
 find_package(Python3 3.8 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_executable(rca_transport_integration_tests transport_integration_test.cpp)
-    target_link_libraries(rca_transport_integration_tests PRIVATE rca_core rca_doctest)
+    target_link_libraries(rca_transport_integration_tests PRIVATE rca::rca rca_core rca_doctest)
     rca_set_warnings(rca_transport_integration_tests)
     set_target_properties(rca_transport_integration_tests PROPERTIES CXX_CLANG_TIDY "")
     if(MSVC)
@@ -44,6 +46,10 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME rca_transport_integration_tests
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/mock-server/mock_server.py"
                 --run -- "$<TARGET_FILE:rca_transport_integration_tests>")
+    if(WIN32 AND BUILD_SHARED_LIBS)
+        set_tests_properties(rca_transport_integration_tests PROPERTIES
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:rca>")
+    endif()
 else()
     message(STATUS "Python 3.8+ not found: skipping the transport integration test")
 endif()

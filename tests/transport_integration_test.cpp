@@ -3,6 +3,7 @@
 **/
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "random.hpp"
+#include "rca/rca.h"
 #include "signing.hpp"
 #include "transport/transport.hpp"
 
@@ -11,7 +12,9 @@
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -111,4 +114,51 @@ TEST_CASE("an unreachable server is a network error") {
     // Windows retries a refused connection for about 2 seconds before failing; allow for that.
     request.timeout = std::chrono::milliseconds(10000);
     CHECK(transport->send(request).error == rca::TransportError::network);
+}
+
+TEST_CASE("the C API links a game through the mock server, end to end") {
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() /
+                                         ("rca-integration-" + rca::random_uuid_v4().value());
+    const std::string url = server_url();
+    const std::string data_dir = folder.u8string();
+    rca_config config;
+    rca_config_init(&config);
+    config.game_id = kGameId;
+    config.game_key = kGameKey;
+    config.game_version = "integration";
+    config.api_base_url = url.c_str();
+    config.data_dir = data_dir.c_str();
+
+    rca_client* client = nullptr;
+    REQUIRE(rca_client_create(&config, &client) == RCA_OK);
+    REQUIRE(rca_link_begin(client, "CI") == RCA_OK);
+
+    // The mock approves after a couple of polls, one second apart.
+    std::vector<rca_event_type> seen;
+    std::string username;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (std::chrono::steady_clock::now() < deadline && rca_is_linked(client) == 0) {
+        rca_event event{};
+        while (rca_poll(client, &event) != 0) {
+            seen.push_back(event.type);
+            if (event.type == RCA_EVENT_LINKED) {
+                username = event.data.linked.username;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    rca_event event{};
+    while (rca_poll(client, &event) != 0) {
+        seen.push_back(event.type);
+        if (event.type == RCA_EVENT_LINKED) {
+            username = event.data.linked.username;
+        }
+    }
+    CHECK(rca_is_linked(client) == 1);
+    CHECK(seen == std::vector<rca_event_type>{RCA_EVENT_LINK_CODE, RCA_EVENT_LINKED});
+    CHECK(username == "test_player");
+    CHECK(rca_unlink(client) == RCA_OK);
+    rca_client_destroy(client);
+    std::error_code error;
+    std::filesystem::remove_all(folder, error);
 }

@@ -60,9 +60,9 @@ online session can stay hardcore; unlocks from a session played fully offline sy
 | Path | Purpose |
 |---|---|
 | `include/rca/` | Public C API. Only plain C types and functions, marked `RCA_API`; no C++ types cross it |
-| `src/` | Implementation in C++17, in namespace `rca`: `crypto/` (SHA-256, HMAC-SHA256), `encoding` (base64url, hex), `json` (strict RFC 8259 reader and writer), `random` (OS secure randomness, nonces, UUIDs), `signing` (game keys and request signatures), `transport/` (HTTP: WinHTTP on Windows, libcurl loaded at runtime elsewhere, and the adapter for a game's own `rca_transport`), `api.cpp` (the public C functions). Everything but the public API is built as the `rca_core` object library, linked into the SDK and directly into the tests (a shared SDK exports only `rca_*`) |
+| `src/` | Implementation in C++17, in namespace `rca`: `crypto/` (SHA-256, HMAC-SHA256), `encoding` (base64url, hex), `json` (strict RFC 8259 reader and writer), `random` (OS secure randomness, nonces, UUIDs), `signing` (game keys and request signatures), `transport/` (HTTP: WinHTTP on Windows, libcurl loaded at runtime elsewhere, and the adapter for a game's own `rca_transport`), `protocol` (paths, user agent, problem codes, HTTP dates), `storage` (data folder and player token file), `client` (the client and its worker thread: device link, retries, events), `api.cpp` (the public C functions). Everything but the public API is built as the `rca_core` object library, linked into the SDK and directly into the tests (a shared SDK exports only `rca_*`) |
 | `cmake/` | Warning flags, the `version.h` template, and the package config template |
-| `tests/` | doctest unit tests, a C header test, and `tests/package` (an installed-package consumer) |
+| `tests/` | doctest unit tests (`client_test.cpp` drives the client against `fake_server.hpp`, a scripted platform, at 1/1000 time scale), the C API tests, a C header test, the mock-server integration tests, and `tests/package` (an installed-package consumer) |
 | `examples/` | Example programs that use the SDK |
 | `third_party/` | Vendored libraries, each listed with version and license in `third_party/README.md` |
 | `tools/mock-server/` | `mock_server.py`: the platform's SDK API in memory (Python 3.8+ standard library only), with signature checks and test-only `/__mock/*` controls. CTest runs the integration tests through `--run` |
@@ -81,6 +81,12 @@ the `asan`, `tsan`, and `tidy` presets when changing threads, memory handling, o
   only: no C++20 features. Public headers stay valid C99.
 - Internal headers are `.hpp` files with include guards (`RCA_<PATH>_HPP`); new sources go into
   `rca_core` in the root `CMakeLists.txt`.
+- **Threading model:** public C functions run on the game's thread and only queue commands; one
+  worker thread per client does all networking and queues events and log lines, which
+  `rca_poll()` hands to the game. Never call the game's callbacks from the worker.
+- **Config compatibility:** `rca_config` and other input structs only grow at the end; read each
+  field through `has_field`/`field_or` in `api.cpp`, so a game built with an older, smaller struct
+  keeps working.
 - **Public enums** have explicit values that never change and end with a `…_MAX_ENUM =
   0x7FFFFFFF` member, so any value a C caller passes is valid and the type stays 32 bits wide.
 - **Networking rules:** requests go only to `https://`, or plain `http://` to `localhost`,
