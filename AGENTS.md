@@ -60,7 +60,7 @@ online session can stay hardcore; unlocks from a session played fully offline sy
 | Path | Purpose |
 |---|---|
 | `include/rca/` | Public C API. Only plain C types and functions, marked `RCA_API`; no C++ types cross it |
-| `src/` | Implementation in C++17 |
+| `src/` | Implementation in C++17, in namespace `rca`: `crypto/` (SHA-256, HMAC-SHA256), `encoding` (base64url, hex), `random` (OS secure randomness, nonces, UUIDs), `signing` (game keys and request signatures). Everything but the public API is built as the `rca_core` object library, linked into the SDK and directly into the tests (a shared SDK exports only `rca_*`) |
 | `cmake/` | Warning flags, the `version.h` template, and the package config template |
 | `tests/` | doctest unit tests, a C header test, and `tests/package` (an installed-package consumer) |
 | `examples/` | Example programs that use the SDK |
@@ -77,6 +77,12 @@ the `asan`, `tsan`, and `tidy` presets when changing threads, memory handling, o
   folder, never committed.
 - The oldest supported toolchain is the Steam Runtime's (GCC 10, CMake 3.25; CI checks it). C++17
   only: no C++20 features. Public headers stay valid C99.
+- Internal headers are `.hpp` files with include guards (`RCA_<PATH>_HPP`); new sources go into
+  `rca_core` in the root `CMakeLists.txt`.
+- **Cryptography:** the SDK implements only SHA-256 and HMAC-SHA256 (`src/crypto/`), each tested
+  against the official NIST and RFC 4231 vectors and the protocol's worked signing example. Ask
+  before adding any other primitive. Key material is wiped with `secure_zero` when no longer
+  needed, and signatures are compared with `constant_time_equal`.
 
 ## Working conventions
 
