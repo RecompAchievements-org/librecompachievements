@@ -40,6 +40,7 @@ add_library(rca_core OBJECT
     src/crypto/hmac.cpp
     src/crypto/sha256.cpp
     src/encoding.cpp
+    src/json.cpp
     src/random.cpp
     src/signing.cpp
     src/transport/transport.cpp)
