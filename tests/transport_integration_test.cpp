@@ -116,7 +116,7 @@ TEST_CASE("an unreachable server is a network error") {
     CHECK(transport->send(request).error == rca::TransportError::network);
 }
 
-TEST_CASE("the C API links a game through the mock server, end to end") {
+TEST_CASE("the C API links a game and runs a session through the mock server") {
     const std::filesystem::path folder = std::filesystem::temp_directory_path() /
                                          ("rca-integration-" + rca::random_uuid_v4().value());
     const std::string url = server_url();
@@ -157,6 +157,41 @@ TEST_CASE("the C API links a game through the mock server, end to end") {
     CHECK(rca_is_linked(client) == 1);
     CHECK(seen == std::vector<rca_event_type>{RCA_EVENT_LINK_CODE, RCA_EVENT_LINKED});
     CHECK(username == "test_player");
+
+    // A session: the mock knows three achievements; turning on an assist loses hardcore.
+    const rca_toggle toggles[] = {{"infinite_health", 0}};
+    rca_session_options options;
+    rca_session_options_init(&options);
+    options.toggles = toggles;
+    options.toggle_count = 1;
+    REQUIRE(rca_session_start(client, &options) == RCA_OK);
+    const auto wait_for = [&](rca_event_type type) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (std::chrono::steady_clock::now() < until) {
+            rca_event next{};
+            while (rca_poll(client, &next) != 0) {
+                if (next.type == type) {
+                    return next;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        FAIL("no event of the expected type");
+        return rca_event{};
+    };
+    const rca_event started = wait_for(RCA_EVENT_SESSION_STARTED);
+    CHECK(started.data.session_started.hardcore == 1);
+    REQUIRE(rca_achievement_count(client) == 3);
+    rca_achievement achievement{};
+    REQUIRE(rca_achievement_at(client, 0, &achievement) == RCA_OK);
+    CHECK(std::string(achievement.api_key_name) == "TEST_FIRST_STEP");
+    CHECK(achievement.rarity == RCA_RARITY_COMMON);
+
+    REQUIRE(rca_session_set_toggle(client, "infinite_health", 1) == RCA_OK);
+    const rca_event changed = wait_for(RCA_EVENT_HARDCORE_CHANGED);
+    CHECK(changed.data.hardcore_changed.hardcore == 0);
+    CHECK(changed.data.hardcore_changed.softcore_reasons == RCA_SOFTCORE_ASSIST_ON);
+    CHECK(rca_session_end(client) == RCA_OK);
     CHECK(rca_unlink(client) == RCA_OK);
     rca_client_destroy(client);
     std::error_code error;

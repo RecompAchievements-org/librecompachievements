@@ -1,12 +1,16 @@
 #include "client.hpp"
+#include "crypto/sha256.hpp"
+#include "encoding.hpp"
 #include "fake_server.hpp"
 #include "random.hpp"
+#include "storage.hpp"
 
 #include <doctest/doctest.h>
 
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <string>
 #include <thread>
@@ -73,6 +77,8 @@ std::unique_ptr<rca::Client> make_client(const FakeServer& server, const Tempora
         RCA_LOG_DEBUG,
         server.transport(),
         0.001, // Waits of seconds take milliseconds.
+        std::nullopt,
+        "en",
     };
     return std::make_unique<rca::Client>(std::move(settings));
 }
@@ -380,4 +386,294 @@ TEST_CASE("destroying a client with a link in progress returns promptly") {
     const auto started = std::chrono::steady_clock::now();
     client.reset();
     CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(1));
+}
+
+// Sessions -----------------------------------------------------------------------------------
+
+namespace {
+
+constexpr const char* kSessions = "POST /api/sdk/v1/sessions";
+constexpr const char* kSessionId = "0193f1a2-7c4e-7b3d-9a51-2e8f6c0d4b17";
+const std::string kSessionPath = std::string("/api/sdk/v1/sessions/") + kSessionId;
+
+const std::string kSessionStarted =
+    std::string(R"({"sessionId":")") + kSessionId +
+    R"(","serverTime":"2026-11-29T18:00:00Z","heartbeatInterval":5,"hardcore":true,)"
+    R"("softcoreReasons":[],"player":{"username":"hunter"},"sets":[{"kind":"core","subsetType":null,)"
+    R"("achievements":[{"apiKeyName":"TEST_ONE","title":"One","description":"First.","points":1,)"
+    R"("rarityTier":"common"},{"apiKeyName":"TEST_TWO","title":"Two","description":"Second.",)"
+    R"("points":5,"rarityTier":"epic"}]}],"unlocks":[{"apiKeyName":"TEST_TWO",)"
+    R"("softcoreAt":"2026-11-20T21:14:03Z","hardcoreAt":null}]})";
+
+// A client that is already linked, with a known executable to hash.
+std::unique_ptr<rca::Client> make_linked_client(const FakeServer& server,
+                                                const TemporaryFolder& folder,
+                                                Captured* captured = nullptr) {
+    REQUIRE(rca::storage::save_token(folder.string(), kGameId, "rca_pt_session-token"));
+    const fs::path executable = fs::u8path(folder.string()) / "game.bin";
+    {
+        std::ofstream out(executable, std::ios::binary);
+        out << "game";
+    }
+    rca::ClientSettings settings{
+        kGameId,
+        *rca::GameKey::parse("rca_gk_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"),
+        "1.0-test",
+        "https://api.example.test",
+        folder.string(),
+        captured != nullptr ? capture_log : nullptr,
+        captured,
+        RCA_LOG_DEBUG,
+        server.transport(),
+        0.001,
+        executable.u8string(),
+        "es",
+    };
+    return std::make_unique<rca::Client>(std::move(settings));
+}
+
+rca::session::State sample_state() {
+    rca::session::State state;
+    rca::session::set_toggle(state, "infinite_health", false);
+    state.mods.push_back({"hd-textures", "2.1.0"});
+    return state;
+}
+
+std::optional<rca_event> next_event_of(rca::Client& client, rca_event_type type) {
+    for (int i = 0; i < 10; ++i) {
+        const std::optional<rca_event> event = next_event(client);
+        if (!event || event->type == type) {
+            return event;
+        }
+    }
+    return std::nullopt;
+}
+
+bool wait_until(const std::function<bool()>& condition) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (condition()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
+
+} // namespace
+
+TEST_CASE("a session starts with the game's state and makes its achievements readable") {
+    FakeServer server;
+    server.on(kSessions, {FakeServer::json(201, kSessionStarted)});
+    server.on("POST " + kSessionPath + "/heartbeat", {Reply{204, {}, {}, {}}});
+    TemporaryFolder folder;
+    auto client = make_linked_client(server, folder);
+
+    CHECK(client->achievements().empty());
+    REQUIRE(client->session_start(sample_state(), std::string(kSessionId)) == RCA_OK);
+    CHECK(client->session_start(sample_state(), std::nullopt) == RCA_ERROR_INVALID_STATE);
+
+    const std::optional<rca_event> started = next_event(*client);
+    REQUIRE(started.has_value());
+    REQUIRE(started->type == RCA_EVENT_SESSION_STARTED);
+    CHECK(started->data.session_started.hardcore == 1);
+    CHECK(started->data.session_started.softcore_reasons == 0);
+    CHECK(std::string(started->data.session_started.username) == "hunter");
+
+    REQUIRE(client->achievements().size() == 2);
+    CHECK(client->achievements()[1].rarity == RCA_RARITY_EPIC);
+    CHECK(client->unlock_state_of("TEST_TWO") == RCA_UNLOCK_SOFTCORE);
+    CHECK(client->unlock_state_of("TEST_ONE") == RCA_UNLOCK_NONE);
+    CHECK(client->unlock_state_of("NOPE") == RCA_UNLOCK_NONE);
+
+    const rca::HttpRequest start = server.requests().front();
+    CHECK(header(start, "Authorization") == "Bearer rca_pt_session-token");
+    const rca::Sha256Digest game = rca::sha256("game");
+    CHECK(start.body.find(R"("buildHash":")" + rca::hex_encode(game.data(), game.size()) + "\"") !=
+          std::string::npos);
+    CHECK(start.body.find(R"("toggles":{"infinite_health":false})") != std::string::npos);
+    CHECK(start.body.find(R"("mods":[{"id":"hd-textures","version":"2.1.0"}])") !=
+          std::string::npos);
+    CHECK(start.body.find(std::string(R"("partyId":")") + kSessionId + "\"") != std::string::npos);
+    CHECK(start.body.find(R"("locale":"es")") != std::string::npos);
+    CHECK(start.body.find(R"("gameVersion":"1.0-test")") != std::string::npos);
+
+    // Heartbeats follow at the server's interval and carry the latest presence.
+    REQUIRE(client->presence_set({"exploring", {{"area", "Cathedral Ward"}}}) == RCA_OK);
+    const std::string with_presence =
+        R"({"presence":{"key":"exploring","values":{"area":"Cathedral Ward"}}})";
+    CHECK(wait_until([&] {
+        for (const rca::HttpRequest& request : server.requests()) {
+            if (FakeServer::route_of(request) == "POST " + kSessionPath + "/heartbeat" &&
+                request.body == with_presence) {
+                return true;
+            }
+        }
+        return false;
+    }));
+    CHECK(server.all_signed_correctly());
+}
+
+TEST_CASE("an assist toggle sends an update and reports lost hardcore") {
+    FakeServer server;
+    server.on(kSessions, {FakeServer::json(201, kSessionStarted)});
+    server.on("PATCH " + kSessionPath,
+              {FakeServer::problem(503, ""),
+               FakeServer::json(200, R"({"hardcore":false,"softcoreReasons":["assist_on"]})")});
+    server.on("POST " + kSessionPath + "/end", {Reply{204, {}, {}, {}}});
+    TemporaryFolder folder;
+    auto client = make_linked_client(server, folder);
+    REQUIRE(client->session_start(sample_state(), std::nullopt) == RCA_OK);
+    REQUIRE(next_event(*client)->type == RCA_EVENT_SESSION_STARTED);
+
+    REQUIRE(client->session_set_toggle("infinite_health", true) == RCA_OK);
+    const std::optional<rca_event> changed = next_event_of(*client, RCA_EVENT_HARDCORE_CHANGED);
+    REQUIRE(changed.has_value());
+    CHECK(changed->data.hardcore_changed.hardcore == 0);
+    CHECK(changed->data.hardcore_changed.softcore_reasons == RCA_SOFTCORE_ASSIST_ON);
+    CHECK(server.count("PATCH " + kSessionPath) == 2); // The 503 was retried.
+    for (const rca::HttpRequest& request : server.requests()) {
+        if (request.method == "PATCH") {
+            CHECK(request.body.find(R"("infinite_health":true)") != std::string::npos);
+        }
+    }
+
+    REQUIRE(client->session_set_mods({}) == RCA_OK);
+    REQUIRE(client->session_end() == RCA_OK);
+    REQUIRE(wait_until([&] { return server.count("POST " + kSessionPath + "/end") == 1; }));
+    CHECK(client->session_end() == RCA_OK);
+    CHECK(client->session_set_toggle("infinite_health", false) == RCA_ERROR_INVALID_STATE);
+}
+
+TEST_CASE("each way a session can fail to start gives its reason") {
+    struct Case {
+        const char* name;
+        Reply reply;
+        rca_session_failure reason;
+    };
+    const std::vector<Case> cases = {
+        {"no confirmed email", FakeServer::problem(403, "cannot_collect"),
+         RCA_SESSION_FAILURE_CANNOT_COLLECT},
+        {"set not live", FakeServer::problem(409, "set_not_active"),
+         RCA_SESSION_FAILURE_SET_NOT_ACTIVE},
+        {"unknown game", FakeServer::problem(404, "unknown_game"), RCA_SESSION_FAILURE_ERROR},
+        {"malformed", FakeServer::json(201, R"({"sessionId":"x"})"), RCA_SESSION_FAILURE_ERROR},
+        {"key revoked", FakeServer::problem(401, "key_revoked"),
+         RCA_SESSION_FAILURE_UPDATE_REQUIRED},
+        {"SDK outdated", FakeServer::problem(426, "sdk_outdated"),
+         RCA_SESSION_FAILURE_UPDATE_REQUIRED},
+    };
+    for (const Case& test : cases) {
+        CAPTURE(test.name);
+        FakeServer server;
+        server.on(kSessions, {test.reply});
+        TemporaryFolder folder;
+        auto client = make_linked_client(server, folder);
+        REQUIRE(client->session_start(sample_state(), std::nullopt) == RCA_OK);
+        const std::optional<rca_event> failed = next_event_of(*client, RCA_EVENT_SESSION_FAILED);
+        REQUIRE(failed.has_value());
+        CHECK(failed->data.session_failed.reason == test.reason);
+        CHECK(client->is_linked());
+        CHECK(client->session_start(sample_state(), std::nullopt) == RCA_OK); // It can try again.
+    }
+}
+
+TEST_CASE("a revoked token signs the player out and forgets the saved link") {
+    FakeServer server;
+    server.on(kSessions, {FakeServer::problem(401, "invalid_token")});
+    TemporaryFolder folder;
+    auto client = make_linked_client(server, folder);
+    REQUIRE(client->session_start(sample_state(), std::nullopt) == RCA_OK);
+    const std::optional<rca_event> signed_out = next_event(*client);
+    REQUIRE(signed_out.has_value());
+    CHECK(signed_out->type == RCA_EVENT_SIGNED_OUT);
+    CHECK_FALSE(client->is_linked());
+    CHECK_FALSE(fs::exists(folder.token_file()));
+    CHECK(client->session_start(sample_state(), std::nullopt) == RCA_ERROR_NOT_LINKED);
+}
+
+TEST_CASE("a session keeps trying to start through outages") {
+    FakeServer server;
+    Reply busy = FakeServer::problem(429, "");
+    busy.headers.push_back({"Retry-After", "3"});
+    server.on(kSessions,
+              {FakeServer::failure(rca::TransportError::network), FakeServer::problem(503, ""),
+               busy, FakeServer::json(201, kSessionStarted)});
+    TemporaryFolder folder;
+    auto client = make_linked_client(server, folder);
+    REQUIRE(client->session_start(sample_state(), std::nullopt) == RCA_OK);
+    // Changed while it waits: the start that succeeds carries the new value.
+    REQUIRE(client->session_set_toggle("infinite_health", true) == RCA_OK);
+    REQUIRE(next_event_of(*client, RCA_EVENT_SESSION_STARTED).has_value());
+    CHECK(server.count(kSessions) == 4);
+    std::string last_start;
+    for (const rca::HttpRequest& request : server.requests()) {
+        if (FakeServer::route_of(request) == kSessions) {
+            last_start = request.body;
+        }
+    }
+    CHECK(last_start.find(R"("infinite_health":true)") != std::string::npos);
+    CHECK(server.count("PATCH " + kSessionPath) == 0);
+}
+
+TEST_CASE("a session the platform lost is started again") {
+    FakeServer server;
+    server.on(kSessions, {FakeServer::json(201, kSessionStarted)});
+    server.on("POST " + kSessionPath + "/heartbeat",
+              {FakeServer::problem(404, "unknown_session"), Reply{204, {}, {}, {}}});
+    TemporaryFolder folder;
+    auto client = make_linked_client(server, folder);
+    REQUIRE(client->session_start(sample_state(), std::nullopt) == RCA_OK);
+    REQUIRE(next_event(*client)->type == RCA_EVENT_SESSION_STARTED);
+    REQUIRE(next_event_of(*client, RCA_EVENT_SESSION_STARTED).has_value());
+    CHECK(server.count(kSessions) == 2);
+}
+
+TEST_CASE("sessions need a linked player") {
+    FakeServer server;
+    TemporaryFolder folder;
+    auto client = make_client(server, folder);
+    CHECK(client->session_start(sample_state(), std::nullopt) == RCA_ERROR_NOT_LINKED);
+    CHECK(client->session_set_toggle("x", true) == RCA_ERROR_INVALID_STATE);
+    CHECK(client->presence_set({}) == RCA_ERROR_INVALID_STATE);
+    CHECK(client->session_end() == RCA_OK);
+    CHECK(server.requests().empty());
+}
+
+TEST_CASE("unlinking or exiting ends the session first") {
+    for (const bool unlink : {true, false}) {
+        CAPTURE(unlink);
+        FakeServer server;
+        server.on(kSessions, {FakeServer::json(201, kSessionStarted)});
+        server.on("POST " + kSessionPath + "/end", {Reply{204, {}, {}, {}}});
+        server.on("POST " + kSessionPath + "/heartbeat", {Reply{204, {}, {}, {}}});
+        server.on(kRevoke, {Reply{204, {}, {}, {}}});
+        TemporaryFolder folder;
+        auto client = make_linked_client(server, folder);
+        REQUIRE(client->session_start(sample_state(), std::nullopt) == RCA_OK);
+        REQUIRE(next_event(*client)->type == RCA_EVENT_SESSION_STARTED);
+        if (unlink) {
+            REQUIRE(client->unlink() == RCA_OK);
+        }
+        client.reset();
+
+        // Heartbeats may come at any moment (5 ms apart at this time scale); what matters is that
+        // the session ends before the token is revoked, with the token it still had.
+        std::vector<rca::HttpRequest> requests;
+        std::string routes;
+        for (const rca::HttpRequest& request : server.requests()) {
+            routes += FakeServer::route_of(request) + "; ";
+            if (FakeServer::route_of(request).find("/heartbeat") == std::string::npos) {
+                requests.push_back(request);
+            }
+        }
+        CAPTURE(routes);
+        REQUIRE(requests.size() == (unlink ? 3U : 2U));
+        CHECK(FakeServer::route_of(requests[0]) == kSessions);
+        CHECK(FakeServer::route_of(requests[1]) == "POST " + kSessionPath + "/end");
+        CHECK(header(requests[1], "Authorization") == "Bearer rca_pt_session-token");
+        if (unlink) {
+            CHECK(FakeServer::route_of(requests[2]) == kRevoke);
+        }
+    }
 }

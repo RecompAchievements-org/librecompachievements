@@ -3,9 +3,9 @@
 C/C++ client SDK for [RecompAchievements](https://recompachievements.org/): achievement tracking
 for native static recompilations.
 
-> 🚧 **Status: in development, heading to Alpha v1.0.** Linking a player's account works, on top of
-> request signing and networking; sessions, unlocks, offline play, and presence come next. The
-> API may change during the alpha.
+> 🚧 **Status: in development, heading to Alpha v1.0.** Linking a player's account and sessions
+> (achievements, hardcore status, presence, co-op parties) work; unlocks come next, then offline
+> play. The API may change during the alpha.
 
 The SDK is written in C++17 and exposes a plain C API (`include/rca/rca.h`), so any C or C++
 recomp can use it. It builds on Windows, Linux (including the Steam Deck), and macOS. It talks to
@@ -117,7 +117,46 @@ rca_client_destroy(client);
 - **Game key:** never commit it. Pass it in from your release pipeline's secrets (for example a
   CMake option set from a CI secret), and use a development key for local builds.
 
-Sessions, unlocks, and presence come next.
+### Sessions
+
+Once the player is linked, start a session when gameplay begins, with every toggle the game has
+and the mods that are active. The SDK identifies the build by the SHA-256 of the game's
+executable (`rca_config.executable_path`, or the running process):
+
+```c
+const rca_toggle toggles[] = {{"infinite_health", 0}, {"uncapped_fps", 1}};
+rca_session_options options;
+rca_session_options_init(&options);
+options.toggles = toggles;
+options.toggle_count = 2;
+rca_session_start(client, &options);
+
+/* In the event loop: */
+case RCA_EVENT_SESSION_STARTED:
+    /* rca_achievement_count() / rca_achievement_at() now list the game's achievements, in
+     * rca_config.locale, with the player's progress. If data.session_started.hardcore is 0,
+     * data.session_started.softcore_reasons says why. */
+    break;
+case RCA_EVENT_SESSION_FAILED:   /* data.session_failed.reason, e.g. no confirmed email */
+case RCA_EVENT_HARDCORE_CHANGED: /* e.g. after an assist was turned on */
+case RCA_EVENT_SIGNED_OUT:       /* The link was revoked on the website: offer to link again */
+    break;
+
+/* During play: */
+rca_session_set_toggle(client, "infinite_health", 1); /* The rest of the session is softcore */
+const rca_presence_value area = {"area", "Cathedral Ward"};
+rca_presence_set(client, "exploring", &area, 1);      /* Shown on the player's profile */
+
+/* When gameplay ends (rca_client_destroy() also ends it): */
+rca_session_end(client);
+```
+
+- While the platform can't be reached, the session keeps trying to start; the game plays on.
+- **Co-op:** the host calls `rca_party_id_generate()` and shares the ID through the game's own
+  networking; every player passes it in `rca_session_options.party_id`. Each player still has
+  their own session and unlocks.
+
+Unlocks come next.
 
 ### Networking
 

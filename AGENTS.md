@@ -60,7 +60,7 @@ online session can stay hardcore; unlocks from a session played fully offline sy
 | Path | Purpose |
 |---|---|
 | `include/rca/` | Public C API. Only plain C types and functions, marked `RCA_API`; no C++ types cross it |
-| `src/` | Implementation in C++17, in namespace `rca`: `crypto/` (SHA-256, HMAC-SHA256), `encoding` (base64url, hex), `json` (strict RFC 8259 reader and writer), `random` (OS secure randomness, nonces, UUIDs), `signing` (game keys and request signatures), `transport/` (HTTP: WinHTTP on Windows, libcurl loaded at runtime elsewhere, and the adapter for a game's own `rca_transport`), `protocol` (paths, user agent, problem codes, HTTP dates), `storage` (data folder and player token file), `client` (the client and its worker thread: device link, retries, events), `api.cpp` (the public C functions). Everything but the public API is built as the `rca_core` object library, linked into the SDK and directly into the tests (a shared SDK exports only `rca_*`) |
+| `src/` | Implementation in C++17, in namespace `rca`: `crypto/` (SHA-256, HMAC-SHA256), `encoding` (base64url, hex), `json` (strict RFC 8259 reader and writer), `random` (OS secure randomness, nonces, UUIDs), `signing` (game keys and request signatures), `transport/` (HTTP: WinHTTP on Windows, libcurl loaded at runtime elsewhere, and the adapter for a game's own `rca_transport`), `protocol` (paths, user agent, problem codes, HTTP dates), `storage` (data folder and player token file), `session` (session request bodies and responses), `build_hash` (find and hash the game's executable), `client` (the client and its worker thread: device link, sessions, heartbeats, retries, events), `api.cpp` (the public C functions). Everything but the public API is built as the `rca_core` object library, linked into the SDK and directly into the tests (a shared SDK exports only `rca_*`) |
 | `cmake/` | Warning flags, the `version.h` template, and the package config template |
 | `tests/` | doctest unit tests (`client_test.cpp` drives the client against `fake_server.hpp`, a scripted platform, at 1/1000 time scale), the C API tests, a C header test, the mock-server integration tests, and `tests/package` (an installed-package consumer) |
 | `examples/` | Example programs that use the SDK |
@@ -84,9 +84,12 @@ the `asan`, `tsan`, and `tidy` presets when changing threads, memory handling, o
 - **Threading model:** public C functions run on the game's thread and only queue commands; one
   worker thread per client does all networking and queues events and log lines, which
   `rca_poll()` hands to the game. Never call the game's callbacks from the worker.
+- **Game-thread reads:** what the game reads synchronously (`rca_achievement_at`,
+  `rca_unlock_state_of`) belongs to the game's thread: the worker builds it and passes it through
+  an event, and `rca_poll()` adopts it. Never let the game read data the worker is changing.
 - **Config compatibility:** `rca_config` and other input structs only grow at the end; read each
-  field through `has_field`/`field_or` in `api.cpp`, so a game built with an older, smaller struct
-  keeps working.
+  field through `has_field`/`field_or` (or `has_option` for `rca_session_options`) in `api.cpp`, so
+  a game built with an older, smaller struct keeps working.
 - **Public enums** have explicit values that never change and end with a `…_MAX_ENUM =
   0x7FFFFFFF` member, so any value a C caller passes is valid and the type stays 32 bits wide.
 - **Networking rules:** requests go only to `https://`, or plain `http://` to `localhost`,
@@ -106,6 +109,30 @@ the `asan`, `tsan`, and `tidy` presets when changing threads, memory handling, o
   against the official NIST and RFC 4231 vectors and the protocol's worked signing example. Ask
   before adding any other primitive. Key material is wiped with `secure_zero` when no longer
   needed, and signatures are compared with `constant_time_equal`.
+
+## Windows and timing-safe tests
+
+CI's Windows (MSVC) job is the only check that runs on real Windows; MinGW and Wine catch most
+problems but not MSVC's stricter warnings, Microsoft's WinHTTP, or a slower machine. Keep it green
+the first time:
+
+- **No MSVC-deprecated C library calls** in SDK code (`getenv`, `sprintf`, `strcpy`, `fopen`,
+  `localtime`, `strerror`, ...), and never silence warning C4996 there; tests may define
+  `_CRT_SECURE_NO_WARNINGS`. Use the safe or Win32 forms instead.
+- **Text from Windows is UTF-16.** Use the wide (`W`) APIs and `std::filesystem::path`, never the
+  ANSI ones: `getenv` returns the legacy code page, which breaks non-ASCII user folders.
+- **Windows network behaviour:** a refused connection takes about two seconds to fail, and
+  WinHTTP's synchronous timeouts don't fire (the SDK enforces its own deadline). Tests with
+  timeouts allow for both.
+- **Timing-safe tests.** At the tests' 1/1000 time scale, background work (heartbeats every 5 ms,
+  link polls, retries) can happen between any two steps of a test. Never assert exact request
+  counts, `requests().back()`, or that nothing happened in between: find the request you mean by
+  route, wait for a condition (`wait_until`), and `CAPTURE` the requests so a failure shows them.
+- **Stress new timing-sensitive tests** before handing them back: run them repeatedly under the
+  `tsan` preset with the CPU loaded (for example 50 rounds of 8 copies in parallel).
+- **Check Windows code without Windows:** compile changed files with MinGW
+  (`x86_64-w64-mingw32-g++-posix -std=c++17 -fsyntax-only` with the project's warnings) and run the
+  unit tests under Wine. Say in the hand-off what only CI's real Windows can confirm.
 
 ## Working conventions
 

@@ -17,6 +17,7 @@ namespace rca::json {
  *  use strtod, which follows the game's locale). The SDK protocol only uses whole numbers. Everything lives in namespace rca, so it can't clash with a JSON
  *  library the game links itself.
 **/
+// NOLINTNEXTLINE(misc-no-recursion): copying nests like the value; depth is capped at kMaxDepth.
 class Value {
   public:
     enum class Type : std::uint8_t { null, boolean, number, string, array, object };
@@ -73,6 +74,7 @@ class Value {
     std::vector<Member> object_;
 };
 
+// NOLINTNEXTLINE(misc-no-recursion): a member holds a value, which can hold members.
 struct Value::Member {
     std::string key;
     Value value;
