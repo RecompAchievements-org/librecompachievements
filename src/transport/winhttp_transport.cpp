@@ -4,6 +4,8 @@
 // windows.h must come first.
 #include <winhttp.h>
 
+#include <chrono>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -54,11 +56,6 @@ class Handle {
     HINTERNET handle_;
 };
 
-TransportError last_error() {
-    return GetLastError() == ERROR_WINHTTP_TIMEOUT ? TransportError::timeout
-                                                   : TransportError::network;
-}
-
 std::wstring_view trim(std::wstring_view text) {
     const std::size_t first = text.find_first_not_of(L" \t");
     if (first == std::wstring_view::npos) {
@@ -94,11 +91,145 @@ std::vector<HttpHeader> read_headers(HINTERNET request) {
     return headers;
 }
 
+using Clock = std::chrono::steady_clock;
+
+/** One request on the asynchronous WinHTTP session. Each step (send, receive, read) is started,
+ *  then waited for until the request's deadline; WinHTTP's own timeouts aren't relied on.
+ *  Closing the handle cancels whatever is pending, and the state is freed only after WinHTTP's
+ *  last callback for the handle (HANDLE_CLOSING), so no callback can touch freed memory.
+**/
+class AsyncRequest {
+  public:
+    AsyncRequest(HINTERNET connection, const std::wstring& method, const std::wstring& path,
+                 DWORD flags)
+        : state_(std::make_unique<State>()) {
+        state_->step_done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        state_->closed = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (state_->step_done == nullptr || state_->closed == nullptr) {
+            return;
+        }
+        handle_ = WinHttpOpenRequest(connection, method.c_str(), path.c_str(), nullptr,
+                                     WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+        if (handle_ == nullptr) {
+            return;
+        }
+        auto context = reinterpret_cast<DWORD_PTR>(state_.get());
+        if (WinHttpSetOption(handle_, WINHTTP_OPTION_CONTEXT_VALUE, &context, sizeof(context)) &&
+            WinHttpSetStatusCallback(handle_, &AsyncRequest::on_status,
+                                     WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS |
+                                         WINHTTP_CALLBACK_FLAG_HANDLES,
+                                     0) != WINHTTP_INVALID_STATUS_CALLBACK) {
+            callbacks_on_ = true;
+        } else {
+            WinHttpCloseHandle(handle_);
+            handle_ = nullptr;
+        }
+    }
+
+    AsyncRequest(const AsyncRequest&) = delete;
+    AsyncRequest(AsyncRequest&&) = delete;
+    AsyncRequest& operator=(const AsyncRequest&) = delete;
+    AsyncRequest& operator=(AsyncRequest&&) = delete;
+
+    ~AsyncRequest() {
+        if (handle_ != nullptr) {
+            WinHttpCloseHandle(handle_);
+            if (callbacks_on_ &&
+                WaitForSingleObject(state_->closed, kCloseWaitMs) != WAIT_OBJECT_0) {
+                // WinHTTP never confirmed the close: keep the state alive for a late callback.
+                static_cast<void>(state_.release());
+                return;
+            }
+        }
+        if (state_->step_done != nullptr) {
+            CloseHandle(state_->step_done);
+        }
+        if (state_->closed != nullptr) {
+            CloseHandle(state_->closed);
+        }
+    }
+
+    [[nodiscard]] HINTERNET get() const {
+        return handle_;
+    }
+
+    /** Waits for the step just started. `started` is what the WinHTTP call returned; a call that
+     *  failed at once has nothing to wait for.
+    **/
+    TransportError wait(BOOL started, Clock::time_point deadline) {
+        if (!started) {
+            return error_from(GetLastError());
+        }
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+        const DWORD wait_ms = remaining.count() > 0 ? static_cast<DWORD>(remaining.count()) : 0;
+        if (WaitForSingleObject(state_->step_done, wait_ms) != WAIT_OBJECT_0) {
+            return TransportError::timeout;
+        }
+        return state_->error == 0 ? TransportError::none : error_from(state_->error);
+    }
+
+    // Bytes reported by the last DATA_AVAILABLE or READ_COMPLETE.
+    [[nodiscard]] DWORD bytes() const {
+        return state_->bytes;
+    }
+
+  private:
+    static constexpr DWORD kCloseWaitMs = 10000;
+
+    struct State {
+        HANDLE step_done = nullptr;
+        HANDLE closed = nullptr;
+        DWORD error = 0;
+        DWORD bytes = 0;
+    };
+
+    static TransportError error_from(DWORD error) {
+        return error == ERROR_WINHTTP_TIMEOUT ? TransportError::timeout : TransportError::network;
+    }
+
+    static void CALLBACK on_status(HINTERNET /*handle*/, DWORD_PTR context, DWORD status,
+                                   LPVOID info, DWORD info_length) {
+        auto* state = reinterpret_cast<State*>(context);
+        if (state == nullptr) {
+            return;
+        }
+        switch (status) {
+        case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
+        case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE:
+            SetEvent(state->step_done);
+            break;
+        case WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE:
+            state->bytes = *static_cast<const DWORD*>(info);
+            SetEvent(state->step_done);
+            break;
+        case WINHTTP_CALLBACK_STATUS_READ_COMPLETE:
+            state->bytes = info_length;
+            SetEvent(state->step_done);
+            break;
+        case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR:
+            state->error = static_cast<const WINHTTP_ASYNC_RESULT*>(info)->dwError;
+            SetEvent(state->step_done);
+            break;
+        case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING:
+            SetEvent(state->closed);
+            break;
+        default:
+            break;
+        }
+    }
+
+    std::unique_ptr<State> state_;
+    HINTERNET handle_ = nullptr;
+    bool callbacks_on_ = false;
+};
+
 class WinHttpTransport final : public Transport {
   public:
     WinHttpTransport()
         : session_(WinHttpOpen(L"librecompachievements", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)) {
+                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS,
+                               WINHTTP_FLAG_ASYNC)) {
         if (session_.get() == nullptr) {
             return;
         }
@@ -146,30 +277,22 @@ class WinHttpTransport final : public Transport {
             return {TransportError::network, {}};
         }
         const DWORD flags = parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
-        const std::wstring method = widen(request.method);
-        const Handle handle(WinHttpOpenRequest(connection.get(), method.c_str(), path.c_str(),
-                                               nullptr, WINHTTP_NO_REFERER,
-                                               WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
-        if (handle.get() == nullptr) {
+        AsyncRequest request_handle(connection.get(), widen(request.method), path, flags);
+        const HINTERNET handle = request_handle.get();
+        if (handle == nullptr) {
             return {TransportError::network, {}};
         }
+        const Clock::time_point deadline = Clock::now() + request.timeout;
 
-        const int timeout_ms = static_cast<int>(request.timeout.count());
-        WinHttpSetTimeouts(handle.get(), timeout_ms, timeout_ms, timeout_ms, timeout_ms);
-        // Waiting for the response headers has its own timeout, 90 seconds unless set.
-        DWORD response_timeout_ms = static_cast<DWORD>(timeout_ms);
-        WinHttpSetOption(handle.get(), WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
-                         &response_timeout_ms, sizeof(response_timeout_ms));
         DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-        WinHttpSetOption(handle.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirects,
-                         sizeof(redirects));
+        WinHttpSetOption(handle, WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects));
 
         std::wstring headers;
         for (const HttpHeader& header : request.headers) {
             headers += widen(header.name) + L": " + widen(header.value) + L"\r\n";
         }
         if (!headers.empty() &&
-            !WinHttpAddRequestHeaders(handle.get(), headers.c_str(), static_cast<DWORD>(-1),
+            !WinHttpAddRequestHeaders(handle, headers.c_str(), static_cast<DWORD>(-1),
                                       WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE)) {
             return {TransportError::network, {}};
         }
@@ -177,39 +300,46 @@ class WinHttpTransport final : public Transport {
         const auto body_size = static_cast<DWORD>(request.body.size());
         LPVOID body =
             body_size == 0 ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(request.body.data());
-        if (!WinHttpSendRequest(handle.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, body, body_size,
-                                body_size, 0) ||
-            !WinHttpReceiveResponse(handle.get(), nullptr)) {
-            return {last_error(), {}};
+        TransportError error =
+            request_handle.wait(WinHttpSendRequest(handle, WINHTTP_NO_ADDITIONAL_HEADERS, 0, body,
+                                                   body_size, body_size, 0),
+                                deadline);
+        if (error == TransportError::none) {
+            error = request_handle.wait(WinHttpReceiveResponse(handle, nullptr), deadline);
+        }
+        if (error != TransportError::none) {
+            return {error, {}};
         }
 
         TransportResult result;
         DWORD status = 0;
         DWORD status_size = sizeof(status);
-        if (!WinHttpQueryHeaders(
-                handle.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size, WINHTTP_NO_HEADER_INDEX)) {
+        if (!WinHttpQueryHeaders(handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
+                                 WINHTTP_NO_HEADER_INDEX)) {
             return {TransportError::network, {}};
         }
         result.response.status = static_cast<int>(status);
-        result.response.headers = read_headers(handle.get());
+        result.response.headers = read_headers(handle);
 
         for (;;) {
-            DWORD available = 0;
-            if (!WinHttpQueryDataAvailable(handle.get(), &available)) {
-                return {last_error(), {}};
+            error = request_handle.wait(WinHttpQueryDataAvailable(handle, nullptr), deadline);
+            if (error != TransportError::none) {
+                return {error, {}};
             }
+            const DWORD available = request_handle.bytes();
             if (available == 0) {
                 break;
             }
             const std::size_t offset = result.response.body.size();
             result.response.body.resize(offset + available);
-            DWORD read = 0;
-            if (!WinHttpReadData(handle.get(), result.response.body.data() + offset, available,
-                                 &read)) {
-                return {last_error(), {}};
+            error = request_handle.wait(
+                WinHttpReadData(handle, result.response.body.data() + offset, available, nullptr),
+                deadline);
+            if (error != TransportError::none) {
+                return {error, {}};
             }
-            result.response.body.resize(offset + read);
+            result.response.body.resize(offset + request_handle.bytes());
         }
         return result;
     }

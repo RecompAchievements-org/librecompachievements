@@ -345,6 +345,17 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_problem(404)
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        # A client closing its connection (e.g. a timed-out request) isn't a server error.
+        if isinstance(sys.exc_info()[1], (ConnectionResetError, ConnectionAbortedError,
+                                          BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=0)
@@ -352,8 +363,7 @@ def main():
     parser.add_argument("command", nargs=argparse.REMAINDER)
     arguments = parser.parse_args()
 
-    server = ThreadingHTTPServer(("127.0.0.1", arguments.port), Handler)
-    server.daemon_threads = True
+    server = Server(("127.0.0.1", arguments.port), Handler)
     url = "http://127.0.0.1:%d" % server.server_address[1]
 
     if not arguments.run:

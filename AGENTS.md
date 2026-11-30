@@ -85,8 +85,11 @@ the `asan`, `tsan`, and `tidy` presets when changing threads, memory handling, o
   0x7FFFFFFF` member, so any value a C caller passes is valid and the type stays 32 bits wide.
 - **Networking rules:** requests go only to `https://`, or plain `http://` to `localhost`,
   `127.0.0.1`, or `[::1]` (`is_allowed_url`); certificates are always checked; redirects are never
-  followed; TLS 1.2 or newer. The SDK never links libcurl at build time; its declarations are in
-  `src/transport/curl_abi.hpp`, checked against `<curl/curl.h>` by `tests/curl_abi_test.cpp`.
+  followed; TLS 1.2 or newer; a request's timeout is a total deadline (libcurl's
+  `CURLOPT_TIMEOUT_MS`; WinHTTP runs asynchronously with the SDK's own deadline, because its
+  synchronous timeouts didn't fire reliably in CI). The SDK never links libcurl at build time;
+  its declarations are in `src/transport/curl_abi.hpp`, checked against `<curl/curl.h>` by
+  `tests/curl_abi_test.cpp`.
 - When the mock server changes, keep it matching recompachievements-web's `docs/sdk-protocol.md`;
   test-only endpoints stay under `/__mock/`.
 - **Cryptography:** the SDK implements only SHA-256 and HMAC-SHA256 (`src/crypto/`), each tested
