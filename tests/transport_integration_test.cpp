@@ -108,6 +108,7 @@ TEST_CASE("an unreachable server is a network error") {
     rca::HttpRequest request;
     request.method = "GET";
     request.url = "http://127.0.0.1:9/"; // The discard port: nothing listens there.
-    request.timeout = std::chrono::milliseconds(2000);
+    // Windows retries a refused connection for about 2 seconds before failing; allow for that.
+    request.timeout = std::chrono::milliseconds(10000);
     CHECK(transport->send(request).error == rca::TransportError::network);
 }
