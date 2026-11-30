@@ -66,6 +66,7 @@ class Client {
     rca_result session_set_mods(std::vector<session::Mod> mods);
     rca_result presence_set(session::Presence presence);
     rca_result session_end();
+    rca_result unlock(const std::string& api_key_name);
 
     // The achievement list from the latest SESSION_STARTED that poll() returned (game thread).
     [[nodiscard]] const std::vector<session::Achievement>& achievements() const {
@@ -88,6 +89,7 @@ class Client {
         session_mods,
         presence,
         session_end,
+        unlock,
     };
     struct Command {
         explicit Command(CommandType command_type, std::string command_text = {})
@@ -99,6 +101,7 @@ class Client {
         session::State state;
         std::optional<std::string> party_id;
         session::Presence presence;
+        session::Unlock unlock;
     };
 
     struct Event {
@@ -111,6 +114,8 @@ class Client {
         bool hardcore = false;
         unsigned softcore_reasons = 0;
         std::vector<session::Achievement> achievements;
+        std::string api_key_name;
+        rca_unlock_state state = RCA_UNLOCK_NONE;
     };
 
     struct LogLine {
@@ -128,6 +133,10 @@ class Client {
 
     // The worker's view of the running session.
     struct Session {
+        /** The player token the session was started with. Every request of the session uses it,
+         *  so signing out affects only later sessions, never what was already earned.
+        **/
+        std::string token;
         session::State state;
         std::optional<std::string> party_id;
         session::Presence presence;
@@ -137,9 +146,37 @@ class Client {
         std::chrono::seconds heartbeat_interval{45};
         Clock::time_point next_start; // While not started: the next attempt.
         Clock::time_point next_heartbeat;
-        bool update_pending = false; // Toggles or mods changed since the platform last heard.
-        Clock::time_point next_update;
         int failed_attempts = 0;
+        std::int64_t started_at = 0; // Unix seconds, server time, when the platform accepted it.
+
+        /** Unlocks and toggle/mod updates in the order they happened in the game. They are sent
+         *  in that order, so the platform judges each unlock against the state it was earned in;
+         *  each update keeps the state of its moment, so a toggle turned on and off again before
+         *  it was sent still reaches the platform.
+        **/
+        struct Outgoing {
+            bool is_update = false;
+            session::Unlock unlock;
+            session::State state;
+        };
+        std::deque<Outgoing> outbox;
+        Clock::time_point next_send;
+        int send_attempts = 0;
+    };
+
+    // Unlocks of a session that expired, sent as an offline session (always softcore).
+    struct OfflineBatch {
+        std::string token; // The expired session's token.
+        std::string body;
+        std::vector<std::string> api_key_names;
+        Clock::time_point next_try;
+        int attempts = 0;
+    };
+
+    enum class Delivery : std::uint8_t {
+        sent,    // Done: move on to the next one.
+        retry,   // Not now: try again later, keeping the order.
+        handled, // A problem ended or replaced the session; nothing more to do here.
     };
 
     void queue(Command command);
@@ -151,8 +188,15 @@ class Client {
     void start_session();
     void retry_session_start(std::optional<std::chrono::seconds> delay);
     void send_heartbeat();
-    void send_update();
-    void end_session(const std::string* token);
+    void send_outbox();
+    Delivery send_unlock(const session::Unlock& unlock, const std::string& token);
+    Delivery send_update(const session::State& state, const std::string& token);
+    void send_offline_batch();
+    void abandon_to_offline();
+    void carry_unlocks();
+    void report_unlock(const session::UnlockResult& result);
+    void reject_unlock(const std::string& api_key_name, rca_unlock_rejection reason);
+    void end_session();
     void session_failed(rca_session_failure reason);
     void sign_out();
     // Handles answers every session request shares; true when it handled `response`.
@@ -191,11 +235,15 @@ class Client {
     std::optional<Link> link_;
     std::optional<Session> session_;
     std::optional<std::string> build_hash_;
+    std::deque<session::Unlock> carried_; // Waiting for the next session to start.
+    std::deque<OfflineBatch> offline_batches_;
+    std::optional<std::chrono::seconds> retry_after_; // From the last answer that asked to wait.
     std::atomic<std::int64_t> clock_offset_seconds_{0};
 
     // Owned by the game's thread.
     Event current_event_; // The event poll() last returned; its strings back the rca_event.
     bool session_requested_ = false;
+    bool session_hardcore_ = false;
     std::vector<session::Achievement> achievements_;
 
     std::thread worker_;

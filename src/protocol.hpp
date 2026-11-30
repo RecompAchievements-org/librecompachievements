@@ -29,6 +29,9 @@ bool is_valid_game_id(std::string_view text);
 // Unix seconds from an HTTP date (IMF-fixdate, e.g. "Sun, 29 Nov 2026 18:00:00 GMT").
 std::optional<std::int64_t> parse_http_date(std::string_view text);
 
+// An RFC 3339 UTC timestamp ("2026-11-29T18:04:05Z") for Unix seconds; no gmtime, no locale.
+std::string format_rfc3339(std::int64_t unix_seconds);
+
 // The problem `code` of an error response, or an empty string.
 std::string problem_code(const HttpResponse& response);
 

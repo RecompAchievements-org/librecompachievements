@@ -3,9 +3,10 @@
 C/C++ client SDK for [RecompAchievements](https://recompachievements.org/): achievement tracking
 for native static recompilations.
 
-> 🚧 **Status: in development, heading to Alpha v1.0.** Linking a player's account and sessions
-> (achievements, hardcore status, presence, co-op parties) work; unlocks come next, then offline
-> play. The API may change during the alpha.
+> 🚧 **Status: alpha, heading to Alpha v1.0.** Linking a player's account, sessions (achievements,
+> hardcore status, presence, co-op parties), and unlocks work against the protocol. Unlocks wait
+> in memory for now, so unsent ones are lost when the game exits; keeping them on disk, and fully
+> offline play, come next. The API may change during the alpha.
 
 The SDK is written in C++17 and exposes a plain C API (`include/rca/rca.h`), so any C or C++
 recomp can use it. It builds on Windows, Linux (including the Steam Deck), and macOS. It talks to
@@ -22,7 +23,6 @@ Visual Studio 2022+).
 cmake --preset debug          # configure into build/debug
 cmake --build --preset debug  # build the library, tests, and example
 ctest --preset debug          # run the tests
-./build/debug/examples/rca_example_minimal
 ```
 
 On Windows, use the `msvc` preset (Visual Studio) for all three commands.
@@ -38,13 +38,21 @@ On Windows, use the `msvc` preset (Visual Studio) for all three commands.
 Add `-DBUILD_SHARED_LIBS=ON` to the configure step for a shared library instead of a static one.
 Format C and C++ files with `clang-format` 23 (`.clang-format`) before opening a pull request.
 
-The tests include a networking test against a mock of the platform's API
+The tests include networking tests against a mock of the platform's API
 ([`tools/mock-server/mock_server.py`](tools/mock-server/mock_server.py), Python 3.8+ standard
-library only); CMake skips it when Python isn't found. To run the mock server on its own, for
-example while trying the SDK by hand:
+library only); CMake skips them when Python isn't found.
+
+### The example
+
+[`examples/console/main.c`](examples/console/main.c) is a small console "game" in C that does
+everything a recomp does: links the player, starts a session, lists the achievements, earns one in
+hardcore, turns on an assist, earns another (softcore), sets presence, and ends. It runs against
+the mock server, with the protocol's public example key (which only the mock accepts), and CTest
+runs it on every platform:
 
 ```bash
 python3 tools/mock-server/mock_server.py --port 8080   # serves http://127.0.0.1:8080/api/sdk/v1
+./build/debug/examples/rca_example_console http://127.0.0.1:8080 example-data
 ```
 
 ## Using the SDK in a recomp
@@ -114,8 +122,7 @@ rca_client_destroy(client);
   data folder (see `rca_config.data_dir`), so later runs start linked. `rca_unlink()` signs out.
 - **Threads:** call every SDK function from the same thread. The log callback
   (`rca_config.log`) also runs only inside `rca_poll()`, and never receives the token or the key.
-- **Game key:** never commit it. Pass it in from your release pipeline's secrets (for example a
-  CMake option set from a CI secret), and use a development key for local builds.
+- **Game key:** never commit it; see [Shipping a release build](#shipping-a-release-build).
 
 ### Sessions
 
@@ -156,7 +163,65 @@ rca_session_end(client);
   networking; every player passes it in `rca_session_options.party_id`. Each player still has
   their own session and unlocks.
 
-Unlocks come next.
+### Unlocks
+
+When the player earns an achievement, report it by its `api_key_name` and show the game's own
+popup **at once**, from `rca_achievement_at()`; don't wait for the platform:
+
+```c
+rca_unlock(client, "BOSS_GASCOIGNE");
+
+/* In the event loop: */
+case RCA_EVENT_UNLOCK_RESULT:   /* data.unlock_result: outcome (unlocked, upgraded, already) and
+                                 * the player's progress now (softcore or hardcore) */
+case RCA_EVENT_UNLOCK_REJECTED: /* data.unlock_rejected: e.g. a name the platform doesn't know */
+    break;
+```
+
+- Unlocks work from `rca_session_start()` on; earned before the platform accepts the session, they
+  wait for it. They're sent in the order they happened, together with toggle and mod changes, so
+  each one is judged against the state it was earned in, with the time it was earned.
+- While the platform can't be reached, they wait and are retried. A session that failed to start
+  (for example, the player hasn't confirmed their email) or a revoked link keeps them for the next
+  session; a session the platform considers expired sends them as an offline session (softcore).
+- Nothing is sent when nothing can change (the player already has it in hardcore, or in softcore
+  while the session is softcore): the result arrives at once.
+- `rca_unlink()`, `rca_session_end()`, and `rca_client_destroy()` send what's waiting first, with
+  the token the session started with.
+- **Alpha limitation:** waiting unlocks live in memory. Any not sent before the game exits are lost
+  (the log says how many); a later version keeps them on disk.
+
+### Shipping a release build
+
+The game key goes only into the builds players download, and never into a repository. For a recomp
+built on GitHub Actions:
+
+1. Store the key from the platform as a repository secret, e.g. `RCA_GAME_KEY`.
+2. Pass it to CMake in the release workflow, from the secret:
+
+   ```yaml
+   - run: cmake --preset release -DMYGAME_RCA_GAME_KEY="${{ secrets.RCA_GAME_KEY }}"
+   ```
+
+3. Turn the option into a constant the game passes as `rca_config.game_key`:
+
+   ```cmake
+   set(MYGAME_RCA_GAME_KEY "" CACHE STRING "RecompAchievements game key (release builds only)")
+   target_compile_definitions(my_recomp PRIVATE MYGAME_RCA_GAME_KEY="${MYGAME_RCA_GAME_KEY}")
+   ```
+
+   ```c
+   config.game_key = MYGAME_RCA_GAME_KEY; /* Empty in builds without the secret */
+   ```
+
+   An empty key makes `rca_client_create()` fail, and the game plays on without achievements, so
+   builds from a plain checkout never need a key.
+
+4. For development, use the separate development key the platform gives you, or the mock server
+   with the protocol's example key, never the release key.
+
+The SDK identifies each release by the SHA-256 of its executable: register the hashes of your
+official builds on the platform so they count as verified (and can earn hardcore unlocks).
 
 ### Networking
 
@@ -183,7 +248,7 @@ librecompachievements/
 ├── src/                # Implementation (C++17)
 ├── cmake/              # Build helpers, version header, and package config templates
 ├── tests/              # Unit tests (doctest), a C header test, and an install test (tests/package)
-├── examples/           # Example programs that use the SDK
+├── examples/           # The console example game (examples/console)
 ├── third_party/        # Vendored libraries, listed with versions and licenses in its README
 ├── tools/mock-server/  # Mock of the platform's SDK API, for tests and local development
 ├── CMakePresets.json   # Build, test, sanitizer, and lint presets

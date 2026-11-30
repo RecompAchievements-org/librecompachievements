@@ -8,7 +8,8 @@ Python's standard library (3.8 or newer).
 Usage:
   mock_server.py [--port PORT]           Serve until stopped; prints the base URL.
   mock_server.py --run -- COMMAND ...    Start on a free port, run COMMAND with the base URL in
-                                         RCA_MOCK_SERVER_URL, stop, and exit with its status.
+                                         RCA_MOCK_SERVER_URL (and in place of any "{url}"
+                                         argument), stop, and exit with its status.
 
 The game key is the protocol's example key (never valid on the real platform):
   rca_gk_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
@@ -380,6 +381,7 @@ def main():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     environment = dict(os.environ, RCA_MOCK_SERVER_URL=url)
+    command = [argument.replace("{url}", url) for argument in command]
     status = subprocess.call(command, env=environment)
     server.shutdown()
     return status

@@ -198,6 +198,81 @@ std::string heartbeat_body(const Presence& presence) {
     return json::serialize(body);
 }
 
+std::string unlock_body(const Unlock& unlock) {
+    json::Value body = json::Value::object();
+    body.set("apiKeyName", unlock.api_key_name).set("earnedAt", unlock.earned_at);
+    return json::serialize(body);
+}
+
+std::string offline_body(std::string_view session_id, std::string_view game_id,
+                         std::string_view game_version, std::string_view build_hash,
+                         const State& state, std::string_view started_at, std::string_view ended_at,
+                         const std::vector<Unlock>& unlocks) {
+    json::Value list = json::Value::array();
+    for (const Unlock& unlock : unlocks) {
+        list.push(json::Value::object()
+                      .set("apiKeyName", unlock.api_key_name)
+                      .set("earnedAt", unlock.earned_at));
+    }
+    json::Value body = json::Value::object();
+    body.set("sessionId", session_id)
+        .set("gameId", game_id)
+        .set("gameVersion", game_version)
+        .set("platform", protocol::platform_name())
+        .set("arch", protocol::architecture_name())
+        .set("buildHash", build_hash)
+        .set("toggles", toggles_json(state))
+        .set("mods", mods_json(state))
+        .set("startedAt", started_at)
+        .set("endedAt", ended_at)
+        .set("unlocks", std::move(list));
+    return json::serialize(body);
+}
+
+namespace {
+
+std::optional<UnlockResult> read_unlock_result(const json::Value& row) {
+    const std::string* name = string_field(row, "apiKeyName");
+    const std::string* result = string_field(row, "result");
+    if (name == nullptr || result == nullptr) {
+        return std::nullopt;
+    }
+    const std::string* mode = string_field(row, "mode");
+    return UnlockResult{
+        *name,
+        *result,
+        mode != nullptr && *mode == "hardcore" ? RCA_UNLOCK_HARDCORE : RCA_UNLOCK_SOFTCORE,
+    };
+}
+
+} // namespace
+
+std::optional<UnlockResult> parse_unlock_result(std::string_view body) {
+    const std::optional<json::Value> response = json::parse(body);
+    if (!response) {
+        return std::nullopt;
+    }
+    return read_unlock_result(*response);
+}
+
+std::optional<std::vector<UnlockResult>> parse_offline_results(std::string_view body) {
+    const std::optional<json::Value> response = json::parse(body);
+    const json::Value* unlocks = response ? response->find("unlocks") : nullptr;
+    const std::vector<json::Value>* rows = unlocks != nullptr ? unlocks->as_array() : nullptr;
+    if (rows == nullptr) {
+        return std::nullopt;
+    }
+    std::vector<UnlockResult> results;
+    for (const json::Value& row : *rows) {
+        std::optional<UnlockResult> result = read_unlock_result(row);
+        if (!result) {
+            return std::nullopt;
+        }
+        results.push_back(std::move(*result));
+    }
+    return results;
+}
+
 std::optional<Started> parse_started(std::string_view body) {
     const std::optional<json::Value> response = json::parse(body);
     if (!response) {

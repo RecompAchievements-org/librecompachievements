@@ -244,8 +244,13 @@ TEST_CASE("session options and achievement queries check their arguments") {
     CHECK(rca_achievement_at(client, 0, &achievement) == RCA_ERROR_INVALID_ARGUMENT);
     CHECK(rca_unlock_state_of(client, "ANY") == RCA_UNLOCK_NONE);
     CHECK(rca_unlock_state_of(client, nullptr) == RCA_UNLOCK_NONE);
+    CHECK(rca_unlock(client, "ANY") == RCA_ERROR_INVALID_STATE);
+    CHECK(rca_unlock(client, nullptr) == RCA_ERROR_INVALID_ARGUMENT);
+    CHECK(rca_unlock(client, "") == RCA_ERROR_INVALID_ARGUMENT);
     rca_client_destroy(client);
 
+    CHECK(rca_unlock(nullptr, "ANY") == RCA_ERROR_INVALID_ARGUMENT);
+    CHECK(std::string(rca_result_string(RCA_ERROR_UNKNOWN_ACHIEVEMENT)) != "unknown result");
     CHECK(rca_achievement_count(nullptr) == 0);
     CHECK(rca_session_start(nullptr, nullptr) == RCA_ERROR_INVALID_ARGUMENT);
     CHECK(std::string(rca_result_string(RCA_ERROR_NOT_LINKED)) != "unknown result");

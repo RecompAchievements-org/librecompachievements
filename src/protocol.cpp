@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cctype>
+#include <cstdio>
 
 namespace rca::protocol {
 namespace {
@@ -107,6 +108,35 @@ std::optional<std::int64_t> parse_http_date(std::string_view text) {
     }
     return (days_from_civil(*year, month, *day) * 86400) + (std::int64_t{*hour} * 3600) +
            (std::int64_t{*minute} * 60) + *second;
+}
+
+std::string format_rfc3339(std::int64_t unix_seconds) {
+    // Howard Hinnant's civil_from_days, the inverse of days_from_civil.
+    std::int64_t days = unix_seconds / 86400;
+    std::int64_t seconds_of_day = unix_seconds % 86400;
+    if (seconds_of_day < 0) {
+        seconds_of_day += 86400;
+        --days;
+    }
+    days += 719468;
+    const std::int64_t era = (days >= 0 ? days : days - 146096) / 146097;
+    const std::int64_t day_of_era = days - (era * 146097);
+    const std::int64_t year_of_era =
+        (day_of_era - (day_of_era / 1460) + (day_of_era / 36524) - (day_of_era / 146096)) / 365;
+    const std::int64_t day_of_year =
+        day_of_era - ((365 * year_of_era) + (year_of_era / 4) - (year_of_era / 100));
+    const std::int64_t month_index = ((5 * day_of_year) + 2) / 153;
+    const std::int64_t day = day_of_year - (((153 * month_index) + 2) / 5) + 1;
+    const std::int64_t month = month_index < 10 ? month_index + 3 : month_index - 9;
+    const std::int64_t year = (year_of_era + (era * 400)) + (month <= 2 ? 1 : 0);
+
+    std::array<char, 32> text{};
+    std::snprintf(text.data(), text.size(), "%04lld-%02lld-%02lldT%02lld:%02lld:%02lldZ",
+                  static_cast<long long>(year), static_cast<long long>(month),
+                  static_cast<long long>(day), static_cast<long long>(seconds_of_day / 3600),
+                  static_cast<long long>((seconds_of_day % 3600) / 60),
+                  static_cast<long long>(seconds_of_day % 60));
+    return text.data();
 }
 
 std::string problem_code(const HttpResponse& response) {

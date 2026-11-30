@@ -5,6 +5,7 @@
 #include "json.hpp"
 #include "protocol.hpp"
 #include "random.hpp"
+#include "session.hpp"
 #include "storage.hpp"
 
 #include <algorithm>
@@ -93,7 +94,7 @@ rca_result Client::unlink() {
         token_.clear();
         linked_ = false;
         if (session_requested_) {
-            commands_.emplace_back(CommandType::session_end, token);
+            commands_.emplace_back(CommandType::session_end);
         }
         commands_.emplace_back(CommandType::revoke_token, std::move(token));
     }
@@ -149,6 +150,7 @@ bool Client::poll(rca_event& out) {
         break;
     case RCA_EVENT_SESSION_STARTED:
         achievements_ = std::move(current_event_.achievements);
+        session_hardcore_ = current_event_.hardcore;
         out.data.session_started.hardcore = current_event_.hardcore ? 1 : 0;
         out.data.session_started.softcore_reasons = current_event_.softcore_reasons;
         out.data.session_started.username = current_event_.username.c_str();
@@ -158,11 +160,28 @@ bool Client::poll(rca_event& out) {
         out.data.session_failed.reason = static_cast<rca_session_failure>(current_event_.number);
         break;
     case RCA_EVENT_HARDCORE_CHANGED:
+        session_hardcore_ = current_event_.hardcore;
         out.data.hardcore_changed.hardcore = current_event_.hardcore ? 1 : 0;
         out.data.hardcore_changed.softcore_reasons = current_event_.softcore_reasons;
         break;
     case RCA_EVENT_SIGNED_OUT:
         session_requested_ = false;
+        break;
+    case RCA_EVENT_UNLOCK_RESULT:
+        // The player's progress only ever goes up: never lower a hardcore unlock to softcore.
+        for (session::Achievement& achievement : achievements_) {
+            if (achievement.api_key_name == current_event_.api_key_name) {
+                achievement.state = std::max(achievement.state, current_event_.state);
+                current_event_.state = achievement.state;
+            }
+        }
+        out.data.unlock_result.api_key_name = current_event_.api_key_name.c_str();
+        out.data.unlock_result.outcome = static_cast<rca_unlock_outcome>(current_event_.number);
+        out.data.unlock_result.state = current_event_.state;
+        break;
+    case RCA_EVENT_UNLOCK_REJECTED:
+        out.data.unlock_rejected.api_key_name = current_event_.api_key_name.c_str();
+        out.data.unlock_rejected.reason = static_cast<rca_unlock_rejection>(current_event_.number);
         break;
     case RCA_EVENT_TYPE_MAX_ENUM:
         break;
@@ -178,7 +197,7 @@ rca_result Client::session_start(session::State state, std::optional<std::string
         return RCA_ERROR_INVALID_STATE;
     }
     session_requested_ = true;
-    Command command(CommandType::session_start);
+    Command command(CommandType::session_start, current_token());
     command.state = std::move(state);
     command.party_id = std::move(party_id);
     queue(std::move(command));
@@ -221,6 +240,38 @@ rca_result Client::session_end() {
     }
     session_requested_ = false;
     queue(Command(CommandType::session_end));
+    return RCA_OK;
+}
+
+rca_result Client::unlock(const std::string& api_key_name) {
+    if (!session_requested_) {
+        return RCA_ERROR_INVALID_STATE;
+    }
+    const session::Achievement* known = nullptr;
+    for (const session::Achievement& achievement : achievements_) {
+        if (achievement.api_key_name == api_key_name) {
+            known = &achievement;
+        }
+    }
+    if (!achievements_.empty() && known == nullptr) {
+        return RCA_ERROR_UNKNOWN_ACHIEVEMENT;
+    }
+    // Nothing this session could change: answer at once instead of asking the platform.
+    if (known != nullptr && (known->state == RCA_UNLOCK_HARDCORE ||
+                             (known->state == RCA_UNLOCK_SOFTCORE && !session_hardcore_))) {
+        Event event;
+        event.type = RCA_EVENT_UNLOCK_RESULT;
+        event.api_key_name = api_key_name;
+        event.number = RCA_UNLOCK_OUTCOME_ALREADY;
+        event.state = known->state;
+        push_event(std::move(event));
+        return RCA_OK;
+    }
+    Command command(CommandType::unlock);
+    command.unlock.api_key_name = api_key_name;
+    command.unlock.earned_at = protocol::format_rfc3339(
+        static_cast<std::int64_t>(std::time(nullptr)) + clock_offset_seconds_.load());
+    queue(std::move(command));
     return RCA_OK;
 }
 
@@ -287,19 +338,25 @@ void Client::run() {
 }
 
 void Client::shut_down(const std::deque<Command>& pending) {
-    // What the game already asked for still goes out: ending a session, revoking a token.
+    /** What the game already asked for still goes out, in the order it asked: unlocks, state
+     *  changes, ending the session, revoking a token. Nothing new starts (no link, no session).
+    **/
     for (const Command& command : pending) {
-        if (command.type == CommandType::session_end) {
-            end_session(command.text.empty() ? nullptr : &command.text);
+        if (command.type != CommandType::link_begin && command.type != CommandType::link_cancel &&
+            command.type != CommandType::session_start) {
+            handle(command);
         }
     }
     if (session_) {
-        end_session(nullptr);
+        end_session();
     }
-    for (const Command& command : pending) {
-        if (command.type == CommandType::revoke_token) {
-            revoke_token(command.text);
-        }
+    std::size_t lost = carried_.size();
+    for (const OfflineBatch& batch : offline_batches_) {
+        lost += batch.api_key_names.size();
+    }
+    if (lost > 0) {
+        log(RCA_LOG_WARNING, std::to_string(lost) + " unlock(s) couldn't be sent before the game "
+                                                    "exited and were lost");
     }
 }
 
@@ -318,10 +375,13 @@ std::optional<Client::Clock::time_point> Client::next_due() const {
             consider(session_->next_start);
         } else {
             consider(session_->next_heartbeat);
-            if (session_->update_pending) {
-                consider(session_->next_update);
+            if (!session_->outbox.empty()) {
+                consider(session_->next_send);
             }
         }
+    }
+    if (!offline_batches_.empty()) {
+        consider(offline_batches_.front().next_try);
     }
     return due;
 }
@@ -330,6 +390,10 @@ void Client::do_due_work() {
     const Clock::time_point now = Clock::now();
     if (link_ && now >= link_->next_poll) {
         poll_link();
+        return;
+    }
+    if (!offline_batches_.empty() && now >= offline_batches_.front().next_try) {
+        send_offline_batch();
         return;
     }
     if (!session_) {
@@ -341,8 +405,8 @@ void Client::do_due_work() {
         }
         return;
     }
-    if (session_->update_pending && now >= session_->next_update) {
-        send_update();
+    if (!session_->outbox.empty() && now >= session_->next_send) {
+        send_outbox();
         return;
     }
     if (now >= session_->next_heartbeat) {
@@ -363,22 +427,30 @@ void Client::handle(const Command& command) {
         break;
     case CommandType::session_start:
         session_ = Session{};
+        session_->token = command.text;
         session_->state = command.state;
         session_->party_id = command.party_id;
         start_session();
         break;
     case CommandType::session_toggle:
-        if (session_) {
-            session::set_toggle(session_->state, command.text, command.enabled);
-            session_->update_pending = !session_->id.empty();
-            session_->next_update = Clock::now();
-        }
-        break;
     case CommandType::session_mods:
         if (session_) {
-            session_->state.mods = command.state.mods;
-            session_->update_pending = !session_->id.empty();
-            session_->next_update = Clock::now();
+            if (command.type == CommandType::session_toggle) {
+                session::set_toggle(session_->state, command.text, command.enabled);
+            } else {
+                session_->state.mods = command.state.mods;
+            }
+            // Before the platform accepts the session, the start request carries the state.
+            if (!session_->id.empty()) {
+                session_->outbox.push_back({true, {}, session_->state});
+            }
+        }
+        break;
+    case CommandType::unlock:
+        if (session_) {
+            session_->outbox.push_back({false, command.unlock, {}});
+        } else {
+            carried_.push_back(command.unlock);
         }
         break;
     case CommandType::presence:
@@ -387,7 +459,7 @@ void Client::handle(const Command& command) {
         }
         break;
     case CommandType::session_end:
-        end_session(command.text.empty() ? nullptr : &command.text);
+        end_session();
         break;
     }
 }
@@ -678,6 +750,7 @@ void Client::sign_out() {
         token_.clear();
     }
     linked_ = false;
+    carry_unlocks();
     session_.reset();
     if (settings_.data_folder) {
         storage::delete_token(*settings_.data_folder, settings_.game_id);
@@ -689,6 +762,7 @@ void Client::sign_out() {
 }
 
 void Client::session_failed(rca_session_failure reason) {
+    carry_unlocks();
     session_.reset();
     Event event;
     event.type = RCA_EVENT_SESSION_FAILED;
@@ -706,14 +780,61 @@ bool Client::handle_session_problem(const HttpResponse& response, const std::str
         session_failed(RCA_SESSION_FAILURE_UPDATE_REQUIRED);
         return true;
     }
-    if (code == "unknown_session" && session_) {
-        // The platform lost the session (e.g. it ended long ago): start a new one.
-        session_->id.clear();
-        session_->next_start = Clock::now();
-        log(RCA_LOG_INFO, "the platform no longer knows this session: starting a new one");
+    if ((code == "unknown_session" || code == "session_expired") && session_) {
+        // The platform lost the session, or it's too old: its unlocks go offline, and a new one
+        // starts.
+        abandon_to_offline();
+        log(RCA_LOG_INFO, "the platform no longer takes this session: starting a new one");
         return true;
     }
     return false;
+}
+
+void Client::carry_unlocks() {
+    if (!session_) {
+        return;
+    }
+    for (const Session::Outgoing& outgoing : session_->outbox) {
+        if (!outgoing.is_update) {
+            carried_.push_back(outgoing.unlock);
+        }
+    }
+    session_->outbox.clear();
+}
+
+void Client::abandon_to_offline() {
+    if (!session_) {
+        return;
+    }
+    std::vector<session::Unlock> unlocks;
+    for (const Session::Outgoing& outgoing : session_->outbox) {
+        if (!outgoing.is_update) {
+            unlocks.push_back(outgoing.unlock);
+        }
+    }
+    if (!unlocks.empty()) {
+        OfflineBatch batch;
+        const std::int64_t now =
+            static_cast<std::int64_t>(std::time(nullptr)) + clock_offset_seconds_.load();
+        const std::string started_at =
+            protocol::format_rfc3339(session_->started_at != 0 ? session_->started_at : now);
+        const session::State state = session_->state;
+        const std::string& hash = build_hash();
+        batch.body = session::offline_body(random_uuid_v4().value_or(""), settings_.game_id,
+                                           settings_.game_version, hash, state, started_at,
+                                           protocol::format_rfc3339(now), unlocks);
+        for (const session::Unlock& unlock : unlocks) {
+            batch.api_key_names.push_back(unlock.api_key_name);
+        }
+        batch.token = session_ ? session_->token : std::string();
+        batch.next_try = Clock::now();
+        offline_batches_.push_back(std::move(batch));
+    }
+    if (session_) {
+        session_->outbox.clear();
+        session_->id.clear();
+        session_->next_start = Clock::now();
+    }
 }
 
 void Client::retry_session_start(std::optional<std::chrono::seconds> delay) {
@@ -729,7 +850,7 @@ void Client::start_session() {
     if (!session_) {
         return;
     }
-    const std::string token = current_token();
+    const std::string token = session_->token;
     const std::string& hash = build_hash();
     if (!session_) {
         return;
@@ -765,6 +886,14 @@ void Client::start_session() {
         session_->heartbeat_interval = started->heartbeat_interval;
         session_->next_heartbeat = Clock::now() + scaled(session_->heartbeat_interval);
         session_->failed_attempts = 0;
+        session_->started_at =
+            static_cast<std::int64_t>(std::time(nullptr)) + clock_offset_seconds_.load();
+        // Unlocks earned before this session (a failed start, a sign-out) go first, in order.
+        for (auto carried = carried_.rbegin(); carried != carried_.rend(); ++carried) {
+            session_->outbox.push_front({false, *carried, {}});
+        }
+        carried_.clear();
+        session_->next_send = Clock::now();
         Event event;
         event.type = RCA_EVENT_SESSION_STARTED;
         event.hardcore = started->hardcore;
@@ -798,7 +927,7 @@ void Client::send_heartbeat() {
     }
     const std::string path = "/sessions/" + session_->id + "/heartbeat";
     const std::string body = session::heartbeat_body(session_->presence);
-    const std::string token = current_token();
+    const std::string token = session_->token;
     const TransportResult result = send("POST", path, body, &token);
     if (!session_) {
         return;
@@ -815,30 +944,92 @@ void Client::send_heartbeat() {
     }
 }
 
-void Client::send_update() {
-    if (!session_) {
+void Client::send_outbox() {
+    if (!session_ || session_->outbox.empty()) {
         return;
     }
-    session_->update_pending = false;
+    const Session::Outgoing outgoing = session_->outbox.front();
+    const std::string token = session_->token;
+    retry_after_.reset();
+    const Delivery delivery = outgoing.is_update ? send_update(outgoing.state, token)
+                                                 : send_unlock(outgoing.unlock, token);
+    if (!session_ || delivery == Delivery::handled) {
+        return;
+    }
+    if (delivery == Delivery::sent) {
+        session_->outbox.pop_front();
+        session_->send_attempts = 0;
+        session_->next_send = Clock::now();
+        return;
+    }
+    ++session_->send_attempts;
+    session_->next_send =
+        Clock::now() + (retry_after_ ? scaled(*retry_after_) : backoff(session_->send_attempts));
+}
+
+Client::Delivery Client::send_unlock(const session::Unlock& unlock, const std::string& token) {
+    if (!session_) {
+        return Delivery::handled;
+    }
+    const std::string path = "/sessions/" + session_->id + "/unlocks";
+    const TransportResult result = send("POST", path, session::unlock_body(unlock), &token);
+    if (!result.ok()) {
+        return Delivery::retry;
+    }
+    const HttpResponse& response = result.response;
+    if (response.status == 429 || response.status >= 500) {
+        retry_after_ = protocol::retry_after(response);
+        return Delivery::retry;
+    }
+    const std::string code = protocol::problem_code(response);
+    if (response.status == 200) {
+        const std::optional<session::UnlockResult> parsed =
+            session::parse_unlock_result(response.body);
+        if (!parsed) {
+            log(RCA_LOG_ERROR, "the platform's unlock response was malformed");
+            reject_unlock(unlock.api_key_name, RCA_UNLOCK_REJECTED_ERROR);
+            return Delivery::sent;
+        }
+        report_unlock(*parsed);
+        return Delivery::sent;
+    }
+    if (code == "unknown_achievement") {
+        log(RCA_LOG_WARNING, "the platform doesn't know the achievement " + unlock.api_key_name);
+        reject_unlock(unlock.api_key_name, RCA_UNLOCK_REJECTED_UNKNOWN_ACHIEVEMENT);
+        return Delivery::sent;
+    }
+    if (handle_session_problem(response, code)) {
+        return Delivery::handled;
+    }
+    if (code == "cannot_collect") {
+        session_failed(RCA_SESSION_FAILURE_CANNOT_COLLECT);
+        return Delivery::handled;
+    }
+    log(RCA_LOG_ERROR, "the platform refused the unlock of " + unlock.api_key_name + " (HTTP " +
+                           std::to_string(response.status) + (code.empty() ? "" : ", " + code) +
+                           ")");
+    reject_unlock(unlock.api_key_name, RCA_UNLOCK_REJECTED_ERROR);
+    return Delivery::sent;
+}
+
+Client::Delivery Client::send_update(const session::State& state, const std::string& token) {
+    if (!session_) {
+        return Delivery::handled;
+    }
     const std::string path = "/sessions/" + session_->id;
-    const std::string body = session::update_body(session_->state);
-    const std::string token = current_token();
-    const TransportResult result = send("PATCH", path, body, &token);
+    const TransportResult result = send("PATCH", path, session::update_body(state), &token);
     if (!session_) {
-        return;
+        return Delivery::handled;
     }
-    if (!result.ok() || result.response.status == 429 || result.response.status >= 500) {
-        ++session_->failed_attempts;
-        session_->update_pending = true;
-        const std::optional<std::chrono::seconds> delay =
-            result.ok() ? protocol::retry_after(result.response) : std::nullopt;
-        session_->next_update =
-            Clock::now() + (delay ? scaled(*delay) : backoff(session_->failed_attempts));
-        return;
+    if (!result.ok()) {
+        return Delivery::retry;
+    }
+    if (result.response.status == 429 || result.response.status >= 500) {
+        retry_after_ = protocol::retry_after(result.response);
+        return Delivery::retry;
     }
     const std::string code = protocol::problem_code(result.response);
     if (result.response.status == 200) {
-        session_->failed_attempts = 0;
         const std::optional<session::HardcoreStatus> status =
             session::parse_hardcore(result.response.body);
         if (status && (status->hardcore != session_->hardcore ||
@@ -851,21 +1042,104 @@ void Client::send_update() {
             event.softcore_reasons = status->softcore_reasons;
             push_event(std::move(event));
         }
+        return Delivery::sent;
+    }
+    if (handle_session_problem(result.response, code)) {
+        return Delivery::handled;
+    }
+    log(RCA_LOG_WARNING, "the platform refused a toggle or mod update (HTTP " +
+                             std::to_string(result.response.status) + ")");
+    return Delivery::sent;
+}
+
+void Client::send_offline_batch() {
+    OfflineBatch& batch = offline_batches_.front();
+    const std::string token = batch.token;
+    const TransportResult result = send("POST", "/offline-sessions", batch.body, &token);
+    const bool retry =
+        !result.ok() || result.response.status == 429 || result.response.status >= 500;
+    if (retry) {
+        ++batch.attempts;
+        const std::optional<std::chrono::seconds> delay =
+            result.ok() ? protocol::retry_after(result.response) : std::nullopt;
+        batch.next_try = Clock::now() + (delay ? scaled(*delay) : backoff(batch.attempts));
         return;
     }
-    if (!handle_session_problem(result.response, code)) {
-        log(RCA_LOG_WARNING, "the platform refused a toggle or mod update (HTTP " +
-                                 std::to_string(result.response.status) + ")");
+    const OfflineBatch done = std::move(batch);
+    offline_batches_.pop_front();
+    if (result.response.status == 200) {
+        if (const std::optional<std::vector<session::UnlockResult>> results =
+                session::parse_offline_results(result.response.body)) {
+            for (const session::UnlockResult& row : *results) {
+                if (row.result == "unknown_achievement") {
+                    reject_unlock(row.api_key_name, RCA_UNLOCK_REJECTED_UNKNOWN_ACHIEVEMENT);
+                } else {
+                    report_unlock(row);
+                }
+            }
+            return;
+        }
+    }
+    const std::string code = protocol::problem_code(result.response);
+    if (code == "invalid_token") {
+        sign_out();
+    }
+    log(RCA_LOG_ERROR, "the platform refused unlocks sent as an offline session (HTTP " +
+                           std::to_string(result.response.status) +
+                           (code.empty() ? "" : ", " + code) + ")");
+    for (const std::string& name : done.api_key_names) {
+        reject_unlock(name, RCA_UNLOCK_REJECTED_ERROR);
     }
 }
 
-void Client::end_session(const std::string* token) {
+void Client::report_unlock(const session::UnlockResult& result) {
+    Event event;
+    event.type = RCA_EVENT_UNLOCK_RESULT;
+    event.api_key_name = result.api_key_name;
+    if (result.result == "unlocked") {
+        event.number = RCA_UNLOCK_OUTCOME_UNLOCKED;
+    } else if (result.result == "upgraded") {
+        event.number = RCA_UNLOCK_OUTCOME_UPGRADED;
+    } else {
+        event.number = RCA_UNLOCK_OUTCOME_ALREADY;
+    }
+    event.state = result.mode;
+    push_event(std::move(event));
+}
+
+void Client::reject_unlock(const std::string& api_key_name, rca_unlock_rejection reason) {
+    Event event;
+    event.type = RCA_EVENT_UNLOCK_REJECTED;
+    event.api_key_name = api_key_name;
+    event.number = reason;
+    push_event(std::move(event));
+}
+
+void Client::end_session() {
+    if (!session_) {
+        return;
+    }
+    /** One attempt each for what's still waiting, with the session's own token (after
+     *  rca_unlink() the client has already forgotten it).
+    **/
+    const std::string current = session_->token;
+    if (session_->id.empty()) {
+        carry_unlocks(); // Never accepted: its unlocks wait for the next session.
+    }
+    while (session_ && !session_->id.empty() && !session_->outbox.empty()) {
+        const Session::Outgoing outgoing = session_->outbox.front();
+        session_->outbox.pop_front();
+        const Delivery delivery = outgoing.is_update ? send_update(outgoing.state, current)
+                                                     : send_unlock(outgoing.unlock, current);
+        if (delivery == Delivery::retry && !outgoing.is_update) {
+            carried_.push_back(outgoing.unlock);
+        }
+    }
     if (!session_) {
         return;
     }
     if (!session_->id.empty()) {
         const std::string path = "/sessions/" + session_->id + "/end";
-        const std::string current = token != nullptr ? *token : current_token();
         const TransportResult result = send("POST", path, {}, &current);
         if (!result.ok() || result.response.status != 204) {
             log(RCA_LOG_DEBUG, "couldn't confirm the session ended; the platform closes it "

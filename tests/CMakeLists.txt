@@ -51,8 +51,19 @@ if(Python3_Interpreter_FOUND)
         set_tests_properties(rca_transport_integration_tests PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:rca>")
     endif()
+    # The console example, run end to end against the mock server.
+    if(RCA_BUILD_EXAMPLES)
+        add_test(NAME rca_example_console
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/mock-server/mock_server.py"
+                    --run -- "$<TARGET_FILE:rca_example_console>" "{url}"
+                    "${CMAKE_CURRENT_BINARY_DIR}/example-data")
+        if(WIN32 AND BUILD_SHARED_LIBS)
+            set_tests_properties(rca_example_console PROPERTIES
+                ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:rca>")
+        endif()
+    endif()
 else()
-    message(STATUS "Python 3.8+ not found: skipping the transport integration test")
+    message(STATUS "Python 3.8+ not found: skipping the integration tests")
 endif()
 
 # Builds the public header as C, so C recomps can include it, and checks it against the library.
