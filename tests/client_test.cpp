@@ -500,9 +500,17 @@ TEST_CASE("a session starts with the game's state and makes its achievements rea
 
     // Heartbeats follow at the server's interval and carry the latest presence.
     REQUIRE(client->presence_set({"exploring", {{"area", "Cathedral Ward"}}}) == RCA_OK);
-    REQUIRE(wait_until([&] { return server.count("POST " + kSessionPath + "/heartbeat") >= 2; }));
-    CHECK(server.requests().back().body ==
-          R"({"presence":{"key":"exploring","values":{"area":"Cathedral Ward"}}})");
+    const std::string with_presence =
+        R"({"presence":{"key":"exploring","values":{"area":"Cathedral Ward"}}})";
+    CHECK(wait_until([&] {
+        for (const rca::HttpRequest& request : server.requests()) {
+            if (FakeServer::route_of(request) == "POST " + kSessionPath + "/heartbeat" &&
+                request.body == with_presence) {
+                return true;
+            }
+        }
+        return false;
+    }));
     CHECK(server.all_signed_correctly());
 }
 
@@ -598,7 +606,13 @@ TEST_CASE("a session keeps trying to start through outages") {
     REQUIRE(client->session_set_toggle("infinite_health", true) == RCA_OK);
     REQUIRE(next_event_of(*client, RCA_EVENT_SESSION_STARTED).has_value());
     CHECK(server.count(kSessions) == 4);
-    CHECK(server.requests().back().body.find(R"("infinite_health":true)") != std::string::npos);
+    std::string last_start;
+    for (const rca::HttpRequest& request : server.requests()) {
+        if (FakeServer::route_of(request) == kSessions) {
+            last_start = request.body;
+        }
+    }
+    CHECK(last_start.find(R"("infinite_health":true)") != std::string::npos);
     CHECK(server.count("PATCH " + kSessionPath) == 0);
 }
 
@@ -632,6 +646,7 @@ TEST_CASE("unlinking or exiting ends the session first") {
         FakeServer server;
         server.on(kSessions, {FakeServer::json(201, kSessionStarted)});
         server.on("POST " + kSessionPath + "/end", {Reply{204, {}, {}, {}}});
+        server.on("POST " + kSessionPath + "/heartbeat", {Reply{204, {}, {}, {}}});
         server.on(kRevoke, {Reply{204, {}, {}, {}}});
         TemporaryFolder folder;
         auto client = make_linked_client(server, folder);
@@ -642,8 +657,19 @@ TEST_CASE("unlinking or exiting ends the session first") {
         }
         client.reset();
 
-        const std::vector<rca::HttpRequest> requests = server.requests();
+        // Heartbeats may come at any moment (5 ms apart at this time scale); what matters is that
+        // the session ends before the token is revoked, with the token it still had.
+        std::vector<rca::HttpRequest> requests;
+        std::string routes;
+        for (const rca::HttpRequest& request : server.requests()) {
+            routes += FakeServer::route_of(request) + "; ";
+            if (FakeServer::route_of(request).find("/heartbeat") == std::string::npos) {
+                requests.push_back(request);
+            }
+        }
+        CAPTURE(routes);
         REQUIRE(requests.size() == (unlink ? 3U : 2U));
+        CHECK(FakeServer::route_of(requests[0]) == kSessions);
         CHECK(FakeServer::route_of(requests[1]) == "POST " + kSessionPath + "/end");
         CHECK(header(requests[1], "Authorization") == "Bearer rca_pt_session-token");
         if (unlink) {

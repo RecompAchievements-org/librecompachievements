@@ -110,6 +110,30 @@ the `asan`, `tsan`, and `tidy` presets when changing threads, memory handling, o
   before adding any other primitive. Key material is wiped with `secure_zero` when no longer
   needed, and signatures are compared with `constant_time_equal`.
 
+## Windows and timing-safe tests
+
+CI's Windows (MSVC) job is the only check that runs on real Windows; MinGW and Wine catch most
+problems but not MSVC's stricter warnings, Microsoft's WinHTTP, or a slower machine. Keep it green
+the first time:
+
+- **No MSVC-deprecated C library calls** in SDK code (`getenv`, `sprintf`, `strcpy`, `fopen`,
+  `localtime`, `strerror`, ...), and never silence warning C4996 there; tests may define
+  `_CRT_SECURE_NO_WARNINGS`. Use the safe or Win32 forms instead.
+- **Text from Windows is UTF-16.** Use the wide (`W`) APIs and `std::filesystem::path`, never the
+  ANSI ones: `getenv` returns the legacy code page, which breaks non-ASCII user folders.
+- **Windows network behaviour:** a refused connection takes about two seconds to fail, and
+  WinHTTP's synchronous timeouts don't fire (the SDK enforces its own deadline). Tests with
+  timeouts allow for both.
+- **Timing-safe tests.** At the tests' 1/1000 time scale, background work (heartbeats every 5 ms,
+  link polls, retries) can happen between any two steps of a test. Never assert exact request
+  counts, `requests().back()`, or that nothing happened in between: find the request you mean by
+  route, wait for a condition (`wait_until`), and `CAPTURE` the requests so a failure shows them.
+- **Stress new timing-sensitive tests** before handing them back: run them repeatedly under the
+  `tsan` preset with the CPU loaded (for example 50 rounds of 8 copies in parallel).
+- **Check Windows code without Windows:** compile changed files with MinGW
+  (`x86_64-w64-mingw32-g++-posix -std=c++17 -fsyntax-only` with the project's warnings) and run the
+  unit tests under Wine. Say in the hand-off what only CI's real Windows can confirm.
+
 ## Working conventions
 
 - Make the smallest change that solves the task; don't refactor unrelated code.
