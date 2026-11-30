@@ -31,6 +31,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
   `rca_unlock_state_of()`; the `RCA_EVENT_SESSION_STARTED`, `RCA_EVENT_SESSION_FAILED`,
   `RCA_EVENT_HARDCORE_CHANGED`, and `RCA_EVENT_SIGNED_OUT` events. The build is identified by the
   SHA-256 of the game's executable. New config fields: `executable_path` and `locale`.
+- Unlocks: `rca_unlock()` with `RCA_EVENT_UNLOCK_RESULT` and `RCA_EVENT_UNLOCK_REJECTED`, sent
+  in order with toggle and mod changes and the time they were earned, retried while the platform
+  can't be reached, kept for the next session when one fails to start, and sent as an offline
+  session when the platform considers the session expired. In this alpha, waiting unlocks live in
+  memory.
+- The console example game (`examples/console`), run against the mock server in CI.
 - HTTPS through the operating system: WinHTTP on Windows, the system libcurl on Linux, the Steam
   Deck, and macOS (loaded at runtime, never linked). Games can supply their own HTTP client with
   `rca_transport` (`rca/transport.h`).

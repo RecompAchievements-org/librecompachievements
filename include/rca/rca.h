@@ -26,6 +26,7 @@ typedef enum rca_result {
     RCA_ERROR_UNSUPPORTED = 5,      /* No way to send requests on this system (e.g. no libcurl) */
     RCA_ERROR_INVALID_STATE = 6,    /* Not possible right now (e.g. linking while already linked) */
     RCA_ERROR_NOT_LINKED = 7,       /* Needs a linked player: see rca_link_begin() */
+    RCA_ERROR_UNKNOWN_ACHIEVEMENT = 8, /* No achievement of the game has this name */
 
     /** Not a result: keeps rca_result 32 bits wide on every compiler, so any value a caller passes
      *  is valid for the type and the ABI never changes size.
@@ -128,8 +129,10 @@ typedef enum rca_event_type {
     RCA_EVENT_SESSION_STARTED = 5, /* The platform accepted the session: see data.session_started */
     RCA_EVENT_SESSION_FAILED = 6,  /* The session couldn't start: see data.session_failed */
     RCA_EVENT_HARDCORE_CHANGED =
-        7,                    /* The session's hardcore status changed: data.hardcore_changed */
-    RCA_EVENT_SIGNED_OUT = 8, /* The player's link was revoked: link again to continue */
+        7,                       /* The session's hardcore status changed: data.hardcore_changed */
+    RCA_EVENT_SIGNED_OUT = 8,    /* The player's link was revoked: link again to continue */
+    RCA_EVENT_UNLOCK_RESULT = 9, /* The platform recorded an unlock: see data.unlock_result */
+    RCA_EVENT_UNLOCK_REJECTED = 10, /* The platform refused an unlock: see data.unlock_rejected */
     RCA_EVENT_TYPE_MAX_ENUM = 0x7FFFFFFF,
 } rca_event_type;
 
@@ -166,6 +169,27 @@ typedef enum rca_softcore_reason {
     RCA_SOFTCORE_REASON_MAX_ENUM = 0x7FFFFFFF,
 } rca_softcore_reason;
 
+// The player's progress on an achievement.
+typedef enum rca_unlock_state {
+    RCA_UNLOCK_NONE = 0,
+    RCA_UNLOCK_SOFTCORE = 1, /* Unlocked in softcore; can still be upgraded */
+    RCA_UNLOCK_HARDCORE = 2,
+    RCA_UNLOCK_STATE_MAX_ENUM = 0x7FFFFFFF,
+} rca_unlock_state;
+
+typedef enum rca_unlock_outcome {
+    RCA_UNLOCK_OUTCOME_UNLOCKED = 1, /* Unlocked for the first time */
+    RCA_UNLOCK_OUTCOME_UPGRADED = 2, /* A softcore unlock is now hardcore */
+    RCA_UNLOCK_OUTCOME_ALREADY = 3,  /* Nothing changed: the player already had it */
+    RCA_UNLOCK_OUTCOME_MAX_ENUM = 0x7FFFFFFF,
+} rca_unlock_outcome;
+
+typedef enum rca_unlock_rejection {
+    RCA_UNLOCK_REJECTED_UNKNOWN_ACHIEVEMENT = 1, /* The platform doesn't know this name */
+    RCA_UNLOCK_REJECTED_ERROR = 2, /* Refused for another reason (details in the log) */
+    RCA_UNLOCK_REJECTION_MAX_ENUM = 0x7FFFFFFF,
+} rca_unlock_rejection;
+
 /** An event from rca_poll(). Strings are UTF-8, owned by the SDK, and valid until the next
  *  rca_poll() or rca_client_destroy() call.
 **/
@@ -200,6 +224,15 @@ typedef struct rca_event {
             int hardcore; /* Once lost, hardcore returns only with a new session */
             unsigned softcore_reasons;
         } hardcore_changed;
+        struct {
+            const char* api_key_name;
+            rca_unlock_outcome outcome;
+            rca_unlock_state state; /* The player's progress now: softcore or hardcore */
+        } unlock_result;
+        struct {
+            const char* api_key_name;
+            rca_unlock_rejection reason;
+        } unlock_rejected;
     } data;
 } rca_event;
 
@@ -319,13 +352,6 @@ typedef enum rca_set_kind {
     RCA_SET_KIND_MAX_ENUM = 0x7FFFFFFF,
 } rca_set_kind;
 
-typedef enum rca_unlock_state {
-    RCA_UNLOCK_NONE = 0,
-    RCA_UNLOCK_SOFTCORE = 1, /* Unlocked in softcore; can still be upgraded */
-    RCA_UNLOCK_HARDCORE = 2,
-    RCA_UNLOCK_STATE_MAX_ENUM = 0x7FFFFFFF,
-} rca_unlock_state;
-
 /** One of the game's achievements, in the player's language. Strings are owned by the SDK and
  *  valid until rca_poll() returns the next RCA_EVENT_SESSION_STARTED, or rca_client_destroy().
 **/
@@ -348,6 +374,22 @@ RCA_API rca_result rca_achievement_at(const rca_client* client, size_t index, rc
 
 // The player's progress on one achievement; RCA_UNLOCK_NONE if the name is unknown.
 RCA_API rca_unlock_state rca_unlock_state_of(const rca_client* client, const char* api_key_name);
+
+/** Reports that the player earned an achievement, by its api_key_name, at this moment. Returns at
+ *  once: show the game's own unlock popup right away from rca_achievement_at(), without waiting.
+ *  The SDK sends it in order with the time it was earned, retries while the platform can't be
+ *  reached, and reports RCA_EVENT_UNLOCK_RESULT (or RCA_EVENT_UNLOCK_REJECTED). When the player
+ *  already has it in a way this session can't improve, the result (outcome "already") comes
+ *  without a request.
+ *
+ *  Works from rca_session_start() on, even before RCA_EVENT_SESSION_STARTED: unlocks wait for the
+ *  session. Returns RCA_ERROR_INVALID_STATE without a session, RCA_ERROR_UNKNOWN_ACHIEVEMENT when
+ *  the session's achievement list is known and the name isn't in it.
+ *
+ *  Alpha limitation: unlocks waiting to be sent live in memory; any not sent before the game exits
+ *  are lost. A later version keeps them on disk.
+**/
+RCA_API rca_result rca_unlock(rca_client* client, const char* api_key_name);
 
 /* ---------------------------------------------------------------------------------------------
  * Information

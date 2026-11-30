@@ -71,6 +71,8 @@ extern "C" const char* rca_result_string(rca_result result) {
         return "not possible in the current state";
     case RCA_ERROR_NOT_LINKED:
         return "no player is linked";
+    case RCA_ERROR_UNKNOWN_ACHIEVEMENT:
+        return "unknown achievement";
     case RCA_RESULT_MAX_ENUM:
         break;
     }
@@ -385,4 +387,15 @@ extern "C" rca_unlock_state rca_unlock_state_of(const rca_client* client,
         return RCA_UNLOCK_NONE;
     }
     return client->client->unlock_state_of(api_key_name);
+}
+
+extern "C" rca_result rca_unlock(rca_client* client, const char* api_key_name) {
+    if (client == nullptr || api_key_name == nullptr || *api_key_name == '\0') {
+        return RCA_ERROR_INVALID_ARGUMENT;
+    }
+    try {
+        return client->client->unlock(api_key_name);
+    } catch (const std::bad_alloc&) {
+        return RCA_ERROR_OUT_OF_MEMORY;
+    }
 }

@@ -1,6 +1,7 @@
 #include "build_hash.hpp"
 #include "crypto/sha256.hpp"
 #include "encoding.hpp"
+#include "protocol.hpp"
 #include "random.hpp"
 #include "session.hpp"
 
@@ -127,4 +128,49 @@ TEST_CASE("the build hash is the SHA-256 of the executable file") {
     REQUIRE(self.has_value());
     CHECK(std::filesystem::exists(std::filesystem::u8path(*self)));
     CHECK(rca::file_sha256(*self).has_value());
+}
+
+TEST_CASE("Unix times format as RFC 3339 UTC, the way the protocol sends them") {
+    CHECK(rca::protocol::format_rfc3339(0) == "1970-01-01T00:00:00Z");
+    CHECK(rca::protocol::format_rfc3339(1795975446) == "2026-11-29T18:04:06Z");
+    CHECK(rca::protocol::format_rfc3339(951782400) == "2000-02-29T00:00:00Z");
+    CHECK(rca::protocol::format_rfc3339(1709251199) == "2024-02-29T23:59:59Z");
+    CHECK(rca::protocol::format_rfc3339(-1) == "1969-12-31T23:59:59Z");
+    CHECK(rca::protocol::format_rfc3339(4102444800) == "2100-01-01T00:00:00Z");
+    CHECK(rca::protocol::format_rfc3339(253402300799) == "9999-12-31T23:59:59Z");
+}
+
+TEST_CASE("unlock and offline-session bodies, and their answers, follow the protocol") {
+    const rca::session::Unlock unlock{"BOSS_GASCOIGNE", "2026-11-29T18:04:05Z"};
+    CHECK(rca::session::unlock_body(unlock) ==
+          R"({"apiKeyName":"BOSS_GASCOIGNE","earnedAt":"2026-11-29T18:04:05Z"})");
+
+    rca::session::State state;
+    rca::session::set_toggle(state, "infinite_health", false);
+    const std::string offline = rca::session::offline_body(
+        "0193f2b7-1d3e-7a4c-8b6f-0e9d2c1a5b48", "0193f19c-4a2b-7e10-8c3d-5f6a7b8c9d0e", "1.0",
+        std::string(64, 'a'), state, "2026-11-28T09:12:00Z", "2026-11-28T11:40:21Z", {unlock});
+    CHECK(offline.find(R"("sessionId":"0193f2b7-1d3e-7a4c-8b6f-0e9d2c1a5b48")") !=
+          std::string::npos);
+    CHECK(offline.find(R"("startedAt":"2026-11-28T09:12:00Z","endedAt":"2026-11-28T11:40:21Z")") !=
+          std::string::npos);
+    CHECK(offline.find(
+              R"("unlocks":[{"apiKeyName":"BOSS_GASCOIGNE","earnedAt":"2026-11-29T18:04:05Z"}])") !=
+          std::string::npos);
+
+    const auto result = rca::session::parse_unlock_result(
+        R"({"apiKeyName":"BOSS_GASCOIGNE","result":"upgraded","mode":"hardcore"})");
+    REQUIRE(result.has_value());
+    CHECK(result->result == "upgraded");
+    CHECK(result->mode == RCA_UNLOCK_HARDCORE);
+    CHECK_FALSE(rca::session::parse_unlock_result(R"({"result":"unlocked"})").has_value());
+
+    const auto rows = rca::session::parse_offline_results(
+        R"({"unlocks":[{"apiKeyName":"A","result":"unlocked","mode":"softcore"},)"
+        R"({"apiKeyName":"B","result":"unknown_achievement"}]})");
+    REQUIRE(rows.has_value());
+    REQUIRE(rows->size() == 2);
+    CHECK((*rows)[0].mode == RCA_UNLOCK_SOFTCORE);
+    CHECK((*rows)[1].result == "unknown_achievement");
+    CHECK_FALSE(rca::session::parse_offline_results("{}").has_value());
 }
