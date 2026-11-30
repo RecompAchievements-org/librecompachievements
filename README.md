@@ -3,9 +3,9 @@
 C/C++ client SDK for [RecompAchievements](https://recompachievements.org/): achievement tracking
 for native static recompilations.
 
-> 🚧 **Status: in development, heading to Alpha v1.0.** The build, packaging, CI, request signing,
-> and networking are in place; linking a player's account, sessions, unlocks, offline play, and
-> presence come next. The API may change during the alpha.
+> 🚧 **Status: in development, heading to Alpha v1.0.** Linking a player's account works, on top of
+> request signing and networking; sessions, unlocks, offline play, and presence come next. The
+> API may change during the alpha.
 
 The SDK is written in C++17 and exposes a plain C API (`include/rca/rca.h`), so any C or C++
 recomp can use it. It builds on Windows, Linux (including the Steam Deck), and macOS. It talks to
@@ -57,8 +57,67 @@ target_link_libraries(my_recomp PRIVATE rca::rca)
 ```
 
 Or install it (`cmake --install build/release --prefix <dir>`) and use
-`find_package(librecompachievements 1 REQUIRED)` with the same `rca::rca` target. A full
-integration guide comes with the SDK's first features.
+`find_package(librecompachievements 1 REQUIRED)` with the same `rca::rca` target.
+
+### The client and the event loop
+
+A game creates one client at startup, calls `rca_poll()` once per frame, and destroys the client
+at exit. Every SDK call returns at once; the SDK does its networking on a thread of its own and
+reports back through events, on the game's thread:
+
+```c
+#include <rca/rca.h>
+
+rca_config config;
+rca_config_init(&config);
+config.game_id = "0193f19c-4a2b-7e10-8c3d-5f6a7b8c9d0e"; /* From the platform */
+config.game_key = MYGAME_RCA_GAME_KEY;                 /* Injected by the release build */
+config.game_version = "1.09.3";
+
+rca_client* client = NULL;
+if (rca_client_create(&config, &client) != RCA_OK) {
+    /* Malformed settings: play on without achievements. */
+}
+
+/* When the player turns achievements on (e.g. in the launcher): */
+if (!rca_is_linked(client)) {
+    rca_link_begin(client, "Steam Deck");
+}
+
+/* Every frame: */
+rca_event event;
+while (rca_poll(client, &event)) {
+    switch (event.type) {
+    case RCA_EVENT_LINK_CODE:
+        /* Show event.data.link_code.user_code and .verification_uri ("recompachievements.org/link"). */
+        break;
+    case RCA_EVENT_LINKED:
+        /* Linked to event.data.linked.username; the link is saved for later runs. */
+        break;
+    case RCA_EVENT_LINK_FAILED:
+        /* See event.data.link_failed.reason; offer to try again. */
+        break;
+    case RCA_EVENT_UPDATE_REQUIRED:
+        /* This build can no longer use achievements: ask the player to update the game. */
+        break;
+    default:
+        break;
+    }
+}
+
+/* At exit: */
+rca_client_destroy(client);
+```
+
+- **Linking:** the player connects their account once, by approving a short code on the website;
+  no password ever goes through the game. The SDK saves the resulting player token in the per-user
+  data folder (see `rca_config.data_dir`), so later runs start linked. `rca_unlink()` signs out.
+- **Threads:** call every SDK function from the same thread. The log callback
+  (`rca_config.log`) also runs only inside `rca_poll()`, and never receives the token or the key.
+- **Game key:** never commit it. Pass it in from your release pipeline's secrets (for example a
+  CMake option set from a CI secret), and use a development key for local builds.
+
+Sessions, unlocks, and presence come next.
 
 ### Networking
 

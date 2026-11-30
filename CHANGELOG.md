@@ -17,6 +17,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
 - CI on Linux (GCC and Clang), the Steam Runtime, macOS, and Windows, with sanitizers, clang-tidy,
   and clang-format checks.
 - `rca_result` and `rca_result_string()`.
+- The client: `rca_config_init()`, `rca_client_create()`, `rca_client_destroy()`, and the event
+  loop `rca_poll()`, with networking on the SDK's own thread and log lines delivered on the
+  game's thread.
+- Linking a player's account with a short code approved on the website: `rca_link_begin()`,
+  `rca_link_cancel()`, `rca_unlink()`, `rca_is_linked()`, and the `RCA_EVENT_LINK_CODE`,
+  `RCA_EVENT_LINKED`, `RCA_EVENT_LINK_FAILED`, and `RCA_EVENT_UPDATE_REQUIRED` events. The player
+  token is saved per user, readable only by them.
 - HTTPS through the operating system: WinHTTP on Windows, the system libcurl on Linux, the Steam
   Deck, and macOS (loaded at runtime, never linked). Games can supply their own HTTP client with
   `rca_transport` (`rca/transport.h`).

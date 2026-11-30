@@ -141,8 +141,9 @@ TEST_CASE("the built-in transport refuses disallowed URLs before sending anythin
 }
 
 TEST_CASE("every result has a description") {
-    for (const rca_result result : {RCA_OK, RCA_ERROR_INVALID_ARGUMENT, RCA_ERROR_OUT_OF_MEMORY,
-                                    RCA_ERROR_NETWORK, RCA_ERROR_TIMEOUT, RCA_ERROR_UNSUPPORTED}) {
+    for (const rca_result result :
+         {RCA_OK, RCA_ERROR_INVALID_ARGUMENT, RCA_ERROR_OUT_OF_MEMORY, RCA_ERROR_NETWORK,
+          RCA_ERROR_TIMEOUT, RCA_ERROR_UNSUPPORTED, RCA_ERROR_INVALID_STATE}) {
         CHECK(std::string(rca_result_string(result)) != "unknown result");
     }
     CHECK(std::string(rca_result_string(static_cast<rca_result>(999))) == "unknown result");
