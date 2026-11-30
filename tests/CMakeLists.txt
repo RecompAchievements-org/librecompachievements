@@ -5,9 +5,14 @@ target_include_directories(rca_doctest SYSTEM INTERFACE "${PROJECT_SOURCE_DIR}/t
 target_compile_definitions(rca_doctest INTERFACE DOCTEST_CONFIG_USE_STD_HEADERS)
 
 add_executable(rca_tests
+    encoding_test.cpp
+    hmac_test.cpp
     main.cpp
+    random_test.cpp
+    sha256_test.cpp
+    signing_test.cpp
     version_test.cpp)
-target_link_libraries(rca_tests PRIVATE rca::rca rca_doctest)
+target_link_libraries(rca_tests PRIVATE rca::rca rca_core rca_doctest)
 target_compile_features(rca_tests PRIVATE cxx_std_17)
 rca_set_warnings(rca_tests)
 # Test code uses doctest macros, which clang-tidy reports on; the library itself is still checked.

@@ -31,9 +31,33 @@ include("${PROJECT_SOURCE_DIR}/cmake/CompilerWarnings.cmake")
 set(RCA_GENERATED_INCLUDE_DIR "${PROJECT_BINARY_DIR}/include")
 configure_file(cmake/version.h.in "${RCA_GENERATED_INCLUDE_DIR}/rca/version.h" @ONLY)
 
+# The SDK's internals, built once and linked into both the library and the tests. The tests need
+# them directly because a shared library exports only the public rca_* functions.
+add_library(rca_core OBJECT
+    src/crypto/hmac.cpp
+    src/crypto/sha256.cpp
+    src/encoding.cpp
+    src/random.cpp
+    src/signing.cpp)
+target_compile_features(rca_core PUBLIC cxx_std_17)
+target_include_directories(rca_core PUBLIC "${PROJECT_SOURCE_DIR}/src")
+set_target_properties(rca_core PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+    POSITION_INDEPENDENT_CODE ON)
+if(WIN32)
+    target_compile_definitions(rca_core PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(rca_core PUBLIC bcrypt)
+endif()
+rca_set_warnings(rca_core)
+
 add_library(rca
-    src/version.cpp)
+    src/version.cpp
+    $<TARGET_OBJECTS:rca_core>)
 add_library(rca::rca ALIAS rca)
+if(WIN32)
+    target_link_libraries(rca PRIVATE bcrypt)
+endif()
 
 target_compile_features(rca PUBLIC c_std_99 PRIVATE cxx_std_17)
 target_include_directories(rca
