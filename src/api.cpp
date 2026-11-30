@@ -1,7 +1,9 @@
 #include "client.hpp"
 #include "protocol.hpp"
+#include "random.hpp"
 #include "rca/rca.h"
 #include "rca/transport.h"
+#include "session.hpp"
 #include "storage.hpp"
 
 #include <cstddef>
@@ -9,6 +11,7 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <vector>
 
 // The C API: thin wrappers that validate arguments and call rca::Client.
 struct rca_client {
@@ -66,6 +69,8 @@ extern "C" const char* rca_result_string(rca_result result) {
         return "not supported on this system";
     case RCA_ERROR_INVALID_STATE:
         return "not possible in the current state";
+    case RCA_ERROR_NOT_LINKED:
+        return "no player is linked";
     case RCA_RESULT_MAX_ENUM:
         break;
     }
@@ -111,6 +116,8 @@ extern "C" rca_result rca_client_create(const rca_config* config, rca_client** o
     try {
         const auto* version = field_or<const char*>(config, config->game_version, nullptr);
         const auto* data_dir = field_or<const char*>(config, config->data_dir, nullptr);
+        const auto* executable = field_or<const char*>(config, config->executable_path, nullptr);
+        const auto* locale = field_or<const char*>(config, config->locale, nullptr);
         const auto* custom = field_or<const rca_transport*>(config, config->transport, nullptr);
         if (custom != nullptr &&
             (custom->struct_size < sizeof(rca_transport) || custom->send == nullptr)) {
@@ -128,6 +135,8 @@ extern "C" rca_result rca_client_create(const rca_config* config, rca_client** o
             field_or(config, config->log_level, RCA_LOG_INFO),
             custom != nullptr ? rca::make_custom_transport(*custom) : rca::make_builtin_transport(),
             1.0,
+            executable != nullptr ? std::optional<std::string>(executable) : std::nullopt,
+            rca::session::normalize_locale(locale != nullptr ? locale : "en"),
         };
 
         auto handle = std::make_unique<rca_client>();
@@ -185,4 +194,195 @@ extern "C" rca_result rca_unlink(rca_client* client) {
 
 extern "C" int rca_is_linked(const rca_client* client) {
     return client != nullptr && client->client->is_linked() ? 1 : 0;
+}
+
+namespace {
+
+/** True when `options` is large enough to contain `field` (see has_field for rca_config). */
+template <typename Field> bool has_option(const rca_session_options* options, const Field* field) {
+    const auto offset = static_cast<std::size_t>(reinterpret_cast<const char*>(field) -
+                                                 reinterpret_cast<const char*>(options));
+    // NOLINTNEXTLINE(bugprone-sizeof-expression): the field's own size, even when it's a pointer.
+    return offset + sizeof(Field) <= options->struct_size;
+}
+
+std::optional<std::vector<rca::session::Mod>> copy_mods(const rca_mod* mods, std::size_t count) {
+    if (count > 0 && mods == nullptr) {
+        return std::nullopt;
+    }
+    std::vector<rca::session::Mod> copied;
+    copied.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (mods[i].id == nullptr) {
+            return std::nullopt;
+        }
+        copied.push_back({mods[i].id, mods[i].version != nullptr ? mods[i].version : ""});
+    }
+    return copied;
+}
+
+} // namespace
+
+extern "C" void rca_session_options_init(rca_session_options* options) {
+    if (options == nullptr) {
+        return;
+    }
+    std::memset(options, 0, sizeof(*options));
+    options->struct_size = sizeof(*options);
+}
+
+namespace {
+
+// Copies the game's session options; RCA_ERROR_INVALID_ARGUMENT when they're malformed.
+rca_result read_session_options(const rca_session_options* options, rca::session::State& state,
+                                std::optional<std::string>& party_id) {
+    if (options == nullptr) {
+        return RCA_OK; // No toggles, no mods, no party.
+    }
+    if (options->struct_size < offsetof(rca_session_options, toggles)) {
+        return RCA_ERROR_INVALID_ARGUMENT;
+    }
+    const rca_toggle* toggles = has_option(options, &options->toggles) ? options->toggles : nullptr;
+    const std::size_t toggle_count =
+        has_option(options, &options->toggle_count) ? options->toggle_count : 0;
+    if (toggle_count > 0 && toggles == nullptr) {
+        return RCA_ERROR_INVALID_ARGUMENT;
+    }
+    for (std::size_t i = 0; i < toggle_count; ++i) {
+        if (toggles[i].key == nullptr) {
+            return RCA_ERROR_INVALID_ARGUMENT;
+        }
+        rca::session::set_toggle(state, toggles[i].key, toggles[i].enabled != 0);
+    }
+    std::optional<std::vector<rca::session::Mod>> mods =
+        copy_mods(has_option(options, &options->mods) ? options->mods : nullptr,
+                  has_option(options, &options->mod_count) ? options->mod_count : 0);
+    if (!mods) {
+        return RCA_ERROR_INVALID_ARGUMENT;
+    }
+    state.mods = std::move(*mods);
+    const char* party = has_option(options, &options->party_id) ? options->party_id : nullptr;
+    if (party != nullptr) {
+        if (!rca::protocol::is_valid_game_id(party)) { // A party ID has the same UUID form.
+            return RCA_ERROR_INVALID_ARGUMENT;
+        }
+        party_id = party;
+    }
+    return RCA_OK;
+}
+
+} // namespace
+
+extern "C" rca_result rca_session_start(rca_client* client, const rca_session_options* options) {
+    if (client == nullptr) {
+        return RCA_ERROR_INVALID_ARGUMENT;
+    }
+    try {
+        rca::session::State state;
+        std::optional<std::string> party_id;
+        const rca_result read = read_session_options(options, state, party_id);
+        if (read != RCA_OK) {
+            return read;
+        }
+        return client->client->session_start(std::move(state), std::move(party_id));
+    } catch (const std::bad_alloc&) {
+        return RCA_ERROR_OUT_OF_MEMORY;
+    }
+}
+
+extern "C" rca_result rca_session_set_toggle(rca_client* client, const char* key, int enabled) {
+    if (client == nullptr || key == nullptr) {
+        return RCA_ERROR_INVALID_ARGUMENT;
+    }
+    try {
+        return client->client->session_set_toggle(key, enabled != 0);
+    } catch (const std::bad_alloc&) {
+        return RCA_ERROR_OUT_OF_MEMORY;
+    }
+}
+
+extern "C" rca_result rca_session_set_mods(rca_client* client, const rca_mod* mods, size_t count) {
+    if (client == nullptr) {
+        return RCA_ERROR_INVALID_ARGUMENT;
+    }
+    try {
+        std::optional<std::vector<rca::session::Mod>> copied = copy_mods(mods, count);
+        if (!copied) {
+            return RCA_ERROR_INVALID_ARGUMENT;
+        }
+        return client->client->session_set_mods(std::move(*copied));
+    } catch (const std::bad_alloc&) {
+        return RCA_ERROR_OUT_OF_MEMORY;
+    }
+}
+
+extern "C" rca_result rca_presence_set(rca_client* client, const char* key,
+                                       const rca_presence_value* values, size_t count) {
+    if (client == nullptr || (count > 0 && values == nullptr)) {
+        return RCA_ERROR_INVALID_ARGUMENT;
+    }
+    try {
+        rca::session::Presence presence;
+        if (key != nullptr) {
+            presence.key = key;
+            for (std::size_t i = 0; i < count; ++i) {
+                if (values[i].name == nullptr) {
+                    return RCA_ERROR_INVALID_ARGUMENT;
+                }
+                presence.values.push_back(
+                    {values[i].name, values[i].value != nullptr ? values[i].value : ""});
+            }
+        }
+        return client->client->presence_set(std::move(presence));
+    } catch (const std::bad_alloc&) {
+        return RCA_ERROR_OUT_OF_MEMORY;
+    }
+}
+
+extern "C" rca_result rca_session_end(rca_client* client) {
+    if (client == nullptr) {
+        return RCA_ERROR_INVALID_ARGUMENT;
+    }
+    return client->client->session_end();
+}
+
+extern "C" void rca_party_id_generate(char out_party_id[37]) {
+    if (out_party_id == nullptr) {
+        return;
+    }
+    const std::optional<std::string> uuid = rca::random_uuid_v4();
+    if (!uuid) {
+        out_party_id[0] = '\0';
+        return;
+    }
+    std::memcpy(out_party_id, uuid->c_str(), 37);
+}
+
+extern "C" size_t rca_achievement_count(const rca_client* client) {
+    return client != nullptr ? client->client->achievements().size() : 0;
+}
+
+extern "C" rca_result rca_achievement_at(const rca_client* client, size_t index,
+                                         rca_achievement* out) {
+    if (client == nullptr || out == nullptr || index >= client->client->achievements().size()) {
+        return RCA_ERROR_INVALID_ARGUMENT;
+    }
+    const rca::session::Achievement& achievement = client->client->achievements()[index];
+    out->api_key_name = achievement.api_key_name.c_str();
+    out->title = achievement.title.c_str();
+    out->description = achievement.description.c_str();
+    out->points = achievement.points;
+    out->rarity = achievement.rarity;
+    out->set_kind = achievement.set_kind;
+    out->subset_type = achievement.subset_type.empty() ? nullptr : achievement.subset_type.c_str();
+    out->state = achievement.state;
+    return RCA_OK;
+}
+
+extern "C" rca_unlock_state rca_unlock_state_of(const rca_client* client,
+                                                const char* api_key_name) {
+    if (client == nullptr || api_key_name == nullptr) {
+        return RCA_UNLOCK_NONE;
+    }
+    return client->client->unlock_state_of(api_key_name);
 }

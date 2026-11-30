@@ -183,3 +183,81 @@ TEST_CASE("the C API tolerates NULL handles") {
     rca_client_destroy(nullptr);
     CHECK(std::string(rca_result_string(RCA_ERROR_INVALID_STATE)) != "unknown result");
 }
+
+TEST_CASE("session options and achievement queries check their arguments") {
+    rca_session_options options;
+    std::memset(&options, 0xAB, sizeof(options));
+    rca_session_options_init(&options);
+    CHECK(options.struct_size == sizeof(rca_session_options));
+    CHECK(options.toggles == nullptr);
+    CHECK(options.party_id == nullptr);
+    rca_session_options_init(nullptr);
+
+    rca_config config = valid_config();
+    config.api_base_url = "http://127.0.0.1:9";
+    rca_client* client = nullptr;
+    REQUIRE(rca_client_create(&config, &client) == RCA_OK);
+
+    // Malformed options are refused before anything else is checked.
+    rca_session_options bad;
+    rca_session_options_init(&bad);
+    bad.party_id = "not-a-uuid";
+    CHECK(rca_session_start(client, &bad) == RCA_ERROR_INVALID_ARGUMENT);
+    rca_session_options_init(&bad);
+    bad.toggle_count = 1;
+    CHECK(rca_session_start(client, &bad) == RCA_ERROR_INVALID_ARGUMENT);
+    const rca_toggle no_key[] = {{nullptr, 1}};
+    bad.toggles = no_key;
+    CHECK(rca_session_start(client, &bad) == RCA_ERROR_INVALID_ARGUMENT);
+    rca_session_options_init(&bad);
+    bad.mod_count = 2;
+    CHECK(rca_session_start(client, &bad) == RCA_ERROR_INVALID_ARGUMENT);
+    rca_session_options_init(&bad);
+    bad.struct_size = 1;
+    CHECK(rca_session_start(client, &bad) == RCA_ERROR_INVALID_ARGUMENT);
+
+    // Well-formed, but nobody is linked; NULL options mean no toggles or mods.
+    const rca_toggle toggles[] = {{"infinite_health", 0}};
+    const rca_mod mods[] = {{"hd-textures", "2.1.0"}};
+    rca_session_options good;
+    rca_session_options_init(&good);
+    good.toggles = toggles;
+    good.toggle_count = 1;
+    good.mods = mods;
+    good.mod_count = 1;
+    char party[37];
+    rca_party_id_generate(party);
+    good.party_id = party;
+    CHECK(rca_session_start(client, &good) == RCA_ERROR_NOT_LINKED);
+    CHECK(rca_session_start(client, nullptr) == RCA_ERROR_NOT_LINKED);
+    CHECK(rca_session_set_toggle(client, "infinite_health", 1) == RCA_ERROR_INVALID_STATE);
+    CHECK(rca_session_set_toggle(client, nullptr, 1) == RCA_ERROR_INVALID_ARGUMENT);
+    CHECK(rca_session_set_mods(client, nullptr, 1) == RCA_ERROR_INVALID_ARGUMENT);
+    CHECK(rca_session_set_mods(client, nullptr, 0) == RCA_ERROR_INVALID_STATE);
+    const rca_presence_value value = {"area", "Hub"};
+    CHECK(rca_presence_set(client, "exploring", &value, 1) == RCA_ERROR_INVALID_STATE);
+    CHECK(rca_presence_set(client, "exploring", nullptr, 1) == RCA_ERROR_INVALID_ARGUMENT);
+    CHECK(rca_session_end(client) == RCA_OK);
+
+    CHECK(rca_achievement_count(client) == 0);
+    rca_achievement achievement{};
+    CHECK(rca_achievement_at(client, 0, &achievement) == RCA_ERROR_INVALID_ARGUMENT);
+    CHECK(rca_unlock_state_of(client, "ANY") == RCA_UNLOCK_NONE);
+    CHECK(rca_unlock_state_of(client, nullptr) == RCA_UNLOCK_NONE);
+    rca_client_destroy(client);
+
+    CHECK(rca_achievement_count(nullptr) == 0);
+    CHECK(rca_session_start(nullptr, nullptr) == RCA_ERROR_INVALID_ARGUMENT);
+    CHECK(std::string(rca_result_string(RCA_ERROR_NOT_LINKED)) != "unknown result");
+}
+
+TEST_CASE("party IDs are fresh version 4 UUIDs") {
+    char first[37];
+    char second[37];
+    rca_party_id_generate(first);
+    rca_party_id_generate(second);
+    CHECK(std::strlen(first) == 36);
+    CHECK(first[14] == '4');
+    CHECK(std::string(first) != std::string(second));
+    rca_party_id_generate(nullptr);
+}

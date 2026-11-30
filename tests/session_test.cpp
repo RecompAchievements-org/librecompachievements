@@ -1,0 +1,130 @@
+#include "build_hash.hpp"
+#include "crypto/sha256.hpp"
+#include "encoding.hpp"
+#include "random.hpp"
+#include "session.hpp"
+
+#include <doctest/doctest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+using rca::session::parse_started;
+
+namespace {
+
+const std::string kSpecResponse = R"({
+  "sessionId": "0193f1a2-7c4e-7b3d-9a51-2e8f6c0d4b17",
+  "serverTime": "2026-11-29T18:00:00Z",
+  "heartbeatInterval": 45,
+  "hardcore": false,
+  "softcoreReasons": ["mod_not_allowed", "assist_on", "something_new"],
+  "player": { "username": "hunter_of_hunters" },
+  "sets": [
+    { "kind": "core", "subsetType": null, "achievements": [
+      { "apiKeyName": "BOSS_GASCOIGNE", "title": "Father Figure",
+        "description": "Defeat Father Gascoigne.", "points": 4, "rarityTier": "uncommon" },
+      { "apiKeyName": "HUNT_ENDED", "title": "Dawn Breaks", "description": "Reach an ending.",
+        "points": 8, "rarityTier": "mythic" } ] },
+    { "kind": "subset", "subsetType": "dlc", "achievements": [
+      { "apiKeyName": "DLC_BOSS", "title": "Old Hunter", "description": "Defeat the DLC boss.",
+        "points": 6, "rarityTier": "rare" } ] }
+  ],
+  "unlocks": [
+    { "apiKeyName": "BOSS_GASCOIGNE", "softcoreAt": "2026-11-20T21:14:03Z", "hardcoreAt": null },
+    { "apiKeyName": "DLC_BOSS", "softcoreAt": null, "hardcoreAt": "2026-11-21T10:00:00Z" }
+  ]
+})";
+
+} // namespace
+
+TEST_CASE("a session response from the spec reads into the game's view") {
+    const auto started = parse_started(kSpecResponse);
+    REQUIRE(started.has_value());
+    CHECK(started->session_id == "0193f1a2-7c4e-7b3d-9a51-2e8f6c0d4b17");
+    CHECK(started->heartbeat_interval == std::chrono::seconds(45));
+    CHECK_FALSE(started->hardcore);
+    CHECK(started->softcore_reasons == (RCA_SOFTCORE_MOD_NOT_ALLOWED | RCA_SOFTCORE_ASSIST_ON));
+    CHECK(started->username == "hunter_of_hunters");
+    REQUIRE(started->achievements.size() == 3);
+
+    const auto& boss = started->achievements[0];
+    CHECK(boss.api_key_name == "BOSS_GASCOIGNE");
+    CHECK(boss.title == "Father Figure");
+    CHECK(boss.points == 4);
+    CHECK(boss.rarity == RCA_RARITY_UNCOMMON);
+    CHECK(boss.set_kind == RCA_SET_CORE);
+    CHECK(boss.subset_type.empty());
+    CHECK(boss.state == RCA_UNLOCK_SOFTCORE);
+
+    CHECK(started->achievements[1].rarity == RCA_RARITY_UNKNOWN); // A tier this SDK doesn't know.
+    CHECK(started->achievements[1].state == RCA_UNLOCK_NONE);
+    CHECK(started->achievements[2].set_kind == RCA_SET_SUBSET);
+    CHECK(started->achievements[2].subset_type == "dlc");
+    CHECK(started->achievements[2].state == RCA_UNLOCK_HARDCORE);
+}
+
+TEST_CASE("malformed session responses are refused, and odd intervals fall back") {
+    CHECK_FALSE(parse_started("{}").has_value());
+    CHECK_FALSE(parse_started("not json").has_value());
+    CHECK_FALSE(parse_started(R"({"sessionId":"s","hardcore":true,"player":{"username":"u"}})"));
+    CHECK_FALSE(parse_started(
+        R"({"sessionId":"s","hardcore":true,"player":{"username":"u"},"sets":[{"kind":"core","achievements":[{"apiKeyName":"A"}]}]})"));
+    const auto started = parse_started(
+        R"({"sessionId":"s","hardcore":true,"heartbeatInterval":0,"player":{"username":"u"},"sets":[]})");
+    REQUIRE(started.has_value());
+    CHECK(started->heartbeat_interval == std::chrono::seconds(45));
+    CHECK(started->softcore_reasons == 0);
+}
+
+TEST_CASE("locale tags reduce to a language the platform has") {
+    CHECK(rca::session::normalize_locale("es") == "es");
+    CHECK(rca::session::normalize_locale("pt-BR") == "pt");
+    CHECK(rca::session::normalize_locale("ES_mx.UTF-8") == "es");
+    CHECK(rca::session::normalize_locale("fr") == "en");
+    CHECK(rca::session::normalize_locale("") == "en");
+}
+
+TEST_CASE("session request bodies follow the protocol") {
+    rca::session::State state;
+    rca::session::set_toggle(state, "infinite_health", false);
+    rca::session::set_toggle(state, "uncapped_fps", true);
+    rca::session::set_toggle(state, "infinite_health", true); // Updated in place.
+    state.mods.push_back({"hd-textures", "2.1.0"});
+
+    const std::string start =
+        rca::session::start_body("0193f19c-4a2b-7e10-8c3d-5f6a7b8c9d0e", "1.09.3",
+                                 std::string(64, 'a'), state, std::nullopt, "en");
+    CHECK(start.find(R"("toggles":{"infinite_health":true,"uncapped_fps":true})") !=
+          std::string::npos);
+    CHECK(start.find(R"("mods":[{"id":"hd-textures","version":"2.1.0"}])") != std::string::npos);
+    CHECK(start.find(R"("partyId":null)") != std::string::npos);
+    CHECK(start.find(R"("buildHash":")" + std::string(64, 'a') + "\"") != std::string::npos);
+
+    CHECK(
+        rca::session::update_body(state) ==
+        R"({"toggles":{"infinite_health":true,"uncapped_fps":true},"mods":[{"id":"hd-textures","version":"2.1.0"}]})");
+    CHECK(rca::session::heartbeat_body({}) == "{}");
+    CHECK(rca::session::heartbeat_body({"exploring", {{"area", "Cathedral Ward"}}}) ==
+          R"({"presence":{"key":"exploring","values":{"area":"Cathedral Ward"}}})");
+}
+
+TEST_CASE("the build hash is the SHA-256 of the executable file") {
+    const std::filesystem::path file =
+        std::filesystem::temp_directory_path() / ("rca-build-" + rca::random_uuid_v4().value());
+    const std::string contents(200000, 'x'); // Several 64 KiB pieces.
+    {
+        std::ofstream out(file, std::ios::binary);
+        out << contents;
+    }
+    const rca::Sha256Digest expected = rca::sha256(contents);
+    CHECK(rca::file_sha256(file.u8string()) == rca::hex_encode(expected.data(), expected.size()));
+    std::filesystem::remove(file);
+    CHECK_FALSE(rca::file_sha256(file.u8string()).has_value());
+
+    const std::optional<std::string> self = rca::current_executable_path();
+    REQUIRE(self.has_value());
+    CHECK(std::filesystem::exists(std::filesystem::u8path(*self)));
+    CHECK(rca::file_sha256(*self).has_value());
+}

@@ -25,6 +25,7 @@ typedef enum rca_result {
     RCA_ERROR_TIMEOUT = 4,          /* The platform didn't answer in time */
     RCA_ERROR_UNSUPPORTED = 5,      /* No way to send requests on this system (e.g. no libcurl) */
     RCA_ERROR_INVALID_STATE = 6,    /* Not possible right now (e.g. linking while already linked) */
+    RCA_ERROR_NOT_LINKED = 7,       /* Needs a linked player: see rca_link_begin() */
 
     /** Not a result: keeps rca_result 32 bits wide on every compiler, so any value a caller passes
      *  is valid for the type and the ABI never changes size.
@@ -89,6 +90,16 @@ typedef struct rca_config {
 
     const struct rca_transport*
         transport; /* Optional: the game's own HTTP client; must outlive the client */
+
+    /** Optional: the game's executable, whose SHA-256 identifies the build (verified builds can
+     *  earn hardcore unlocks). NULL means the running process's own executable.
+    **/
+    const char* executable_path;
+
+    /** Optional: language of achievement text, "en", "es", or "pt" (a longer tag such as
+     *  "pt-BR" works too). NULL or anything else means English.
+    **/
+    const char* locale;
 } rca_config;
 
 RCA_API void rca_config_init(rca_config* config);
@@ -114,6 +125,11 @@ typedef enum rca_event_type {
     RCA_EVENT_LINKED = 2,          /* The player approved: the game is linked to data.linked */
     RCA_EVENT_LINK_FAILED = 3,     /* The link ended without approval: see data.link_failed */
     RCA_EVENT_UPDATE_REQUIRED = 4, /* This build can't use achievements any more: see data */
+    RCA_EVENT_SESSION_STARTED = 5, /* The platform accepted the session: see data.session_started */
+    RCA_EVENT_SESSION_FAILED = 6,  /* The session couldn't start: see data.session_failed */
+    RCA_EVENT_HARDCORE_CHANGED =
+        7,                    /* The session's hardcore status changed: data.hardcore_changed */
+    RCA_EVENT_SIGNED_OUT = 8, /* The player's link was revoked: link again to continue */
     RCA_EVENT_TYPE_MAX_ENUM = 0x7FFFFFFF,
 } rca_event_type;
 
@@ -131,6 +147,24 @@ typedef enum rca_update_reason {
     RCA_UPDATE_SDK_OUTDATED = 2, /* This SDK version is no longer supported */
     RCA_UPDATE_REASON_MAX_ENUM = 0x7FFFFFFF,
 } rca_update_reason;
+
+typedef enum rca_session_failure {
+    RCA_SESSION_FAILURE_CANNOT_COLLECT = 1,  /* The account has no confirmed email yet */
+    RCA_SESSION_FAILURE_SET_NOT_ACTIVE = 2,  /* The game's achievements aren't live yet */
+    RCA_SESSION_FAILURE_UPDATE_REQUIRED = 3, /* See RCA_EVENT_UPDATE_REQUIRED */
+    RCA_SESSION_FAILURE_ERROR = 4,           /* Refused for another reason (details in the log) */
+    RCA_SESSION_FAILURE_MAX_ENUM = 0x7FFFFFFF,
+} rca_session_failure;
+
+/** Why a session's unlocks count as softcore, as bit flags (0 means hardcore). Tell the player, so
+ *  they know how to earn hardcore unlocks.
+**/
+typedef enum rca_softcore_reason {
+    RCA_SOFTCORE_UNVERIFIED_BUILD = 1, /* This executable isn't one of the game's official builds */
+    RCA_SOFTCORE_ASSIST_ON = 2,        /* An assist toggle is (or was) on in this session */
+    RCA_SOFTCORE_MOD_NOT_ALLOWED = 4,  /* A mod that isn't allowed for hardcore is active */
+    RCA_SOFTCORE_REASON_MAX_ENUM = 0x7FFFFFFF,
+} rca_softcore_reason;
 
 /** An event from rca_poll(). Strings are UTF-8, owned by the SDK, and valid until the next
  *  rca_poll() or rca_client_destroy() call.
@@ -154,6 +188,18 @@ typedef struct rca_event {
         struct {
             rca_update_reason reason;
         } update_required;
+        struct {
+            int hardcore;              /* 1 if unlocks in this session can count as hardcore */
+            unsigned softcore_reasons; /* rca_softcore_reason flags; 0 when hardcore */
+            const char* username;      /* The linked player */
+        } session_started;
+        struct {
+            rca_session_failure reason;
+        } session_failed;
+        struct {
+            int hardcore; /* Once lost, hardcore returns only with a new session */
+            unsigned softcore_reasons;
+        } hardcore_changed;
     } data;
 } rca_event;
 
@@ -184,6 +230,124 @@ RCA_API rca_result rca_unlink(rca_client* client);
 
 // 1 if the game holds a player token (a link was approved earlier), else 0.
 RCA_API int rca_is_linked(const rca_client* client);
+
+/* ---------------------------------------------------------------------------------------------
+ * Sessions
+ * ------------------------------------------------------------------------------------------- */
+
+// A game toggle by the key its developer registered, e.g. {"infinite_health", 0}.
+typedef struct rca_toggle {
+    const char* key;
+    int enabled;
+} rca_toggle;
+
+// An active mod, e.g. {"hd-textures", "2.1.0"}.
+typedef struct rca_mod {
+    const char* id;
+    const char* version;
+} rca_mod;
+
+/** Settings for rca_session_start(). Start with rca_session_options_init(). The arrays are copied
+ *  during the call.
+**/
+typedef struct rca_session_options {
+    size_t struct_size;
+    const rca_toggle* toggles; /* Every toggle the game has, on or off */
+    size_t toggle_count;
+    const rca_mod* mods; /* The mods active now */
+    size_t mod_count;
+    const char* party_id; /* Optional co-op party (see rca_party_id_generate()), else NULL */
+} rca_session_options;
+
+RCA_API void rca_session_options_init(rca_session_options* options);
+
+/** Starts a session: one player playing this game, from now until rca_session_end() or
+ *  rca_client_destroy(). RCA_EVENT_SESSION_STARTED follows once the platform accepts it, with the
+ *  game's achievements available through rca_achievement_at(); RCA_EVENT_SESSION_FAILED if it
+ *  can't. While the platform is unreachable the SDK keeps trying. Returns RCA_ERROR_NOT_LINKED
+ *  without a linked player, RCA_ERROR_INVALID_STATE if a session is already running.
+**/
+RCA_API rca_result rca_session_start(rca_client* client, const rca_session_options* options);
+
+/** Reports that a toggle changed. Turning on an assist makes the rest of the session softcore,
+ *  even if it's turned off again. Returns RCA_ERROR_INVALID_STATE without a session.
+**/
+RCA_API rca_result rca_session_set_toggle(rca_client* client, const char* key, int enabled);
+
+// Reports the full list of active mods after a change (`mods` may be NULL when `count` is 0).
+RCA_API rca_result rca_session_set_mods(rca_client* client, const rca_mod* mods, size_t count);
+
+// One value of a presence template, e.g. {"area", "Cathedral Ward"}.
+typedef struct rca_presence_value {
+    const char* name;
+    const char* value;
+} rca_presence_value;
+
+/** Sets what the player is doing, shown on their profile through the presence template the
+ *  developer defined for `key` (e.g. "Exploring {area}"). Sent with the next heartbeat. A NULL
+ *  `key` clears it.
+**/
+RCA_API rca_result rca_presence_set(rca_client* client, const char* key,
+                                    const rca_presence_value* values, size_t count);
+
+// Ends the session. Does nothing if none is running.
+RCA_API rca_result rca_session_end(rca_client* client);
+
+/** Writes a new random party ID ("xxxxxxxx-xxxx-4xxx-xxxx-xxxxxxxxxxxx" and a NUL) for the host of a
+ *  co-op run, who shares it with the other players through the game's own networking; each passes
+ *  it in rca_session_options.party_id.
+**/
+RCA_API void rca_party_id_generate(char out_party_id[37]);
+
+/* ---------------------------------------------------------------------------------------------
+ * Achievements
+ * ------------------------------------------------------------------------------------------- */
+
+typedef enum rca_rarity {
+    RCA_RARITY_UNKNOWN = 0, /* A tier this SDK version doesn't know */
+    RCA_RARITY_COMMON = 1,
+    RCA_RARITY_UNCOMMON = 2,
+    RCA_RARITY_RARE = 3,
+    RCA_RARITY_EPIC = 4,
+    RCA_RARITY_LEGENDARY = 5,
+    RCA_RARITY_MAX_ENUM = 0x7FFFFFFF,
+} rca_rarity;
+
+typedef enum rca_set_kind {
+    RCA_SET_CORE = 1,   /* The base game */
+    RCA_SET_SUBSET = 2, /* DLC, a mod, a randomizer, or challenges: see subset_type */
+    RCA_SET_KIND_MAX_ENUM = 0x7FFFFFFF,
+} rca_set_kind;
+
+typedef enum rca_unlock_state {
+    RCA_UNLOCK_NONE = 0,
+    RCA_UNLOCK_SOFTCORE = 1, /* Unlocked in softcore; can still be upgraded */
+    RCA_UNLOCK_HARDCORE = 2,
+    RCA_UNLOCK_STATE_MAX_ENUM = 0x7FFFFFFF,
+} rca_unlock_state;
+
+/** One of the game's achievements, in the player's language. Strings are owned by the SDK and
+ *  valid until rca_poll() returns the next RCA_EVENT_SESSION_STARTED, or rca_client_destroy().
+**/
+typedef struct rca_achievement {
+    const char* api_key_name; /* e.g. "BOSS_GASCOIGNE" */
+    const char* title;
+    const char* description;
+    int points; /* 1 to 10 */
+    rca_rarity rarity;
+    rca_set_kind set_kind;
+    const char* subset_type; /* "dlc", "mod", "randomizer", "challenge"; NULL for the core set */
+    rca_unlock_state state;  /* The player's progress when the session started */
+} rca_achievement;
+
+/** The game's achievements from the latest RCA_EVENT_SESSION_STARTED (0 before the first one).
+ *  Read them on the game's thread, like every other call.
+**/
+RCA_API size_t rca_achievement_count(const rca_client* client);
+RCA_API rca_result rca_achievement_at(const rca_client* client, size_t index, rca_achievement* out);
+
+// The player's progress on one achievement; RCA_UNLOCK_NONE if the name is unknown.
+RCA_API rca_unlock_state rca_unlock_state_of(const rca_client* client, const char* api_key_name);
 
 /* ---------------------------------------------------------------------------------------------
  * Information

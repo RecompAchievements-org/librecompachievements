@@ -24,6 +24,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
   `rca_link_cancel()`, `rca_unlink()`, `rca_is_linked()`, and the `RCA_EVENT_LINK_CODE`,
   `RCA_EVENT_LINKED`, `RCA_EVENT_LINK_FAILED`, and `RCA_EVENT_UPDATE_REQUIRED` events. The player
   token is saved per user, readable only by them.
+- Sessions: `rca_session_start()` with the game's toggles, mods, and an optional co-op party
+  (`rca_party_id_generate()`), `rca_session_set_toggle()`, `rca_session_set_mods()`,
+  `rca_presence_set()`, and `rca_session_end()`; heartbeats at the platform's pace; the game's
+  achievements in its language through `rca_achievement_count()`, `rca_achievement_at()`, and
+  `rca_unlock_state_of()`; the `RCA_EVENT_SESSION_STARTED`, `RCA_EVENT_SESSION_FAILED`,
+  `RCA_EVENT_HARDCORE_CHANGED`, and `RCA_EVENT_SIGNED_OUT` events. The build is identified by the
+  SHA-256 of the game's executable. New config fields: `executable_path` and `locale`.
 - HTTPS through the operating system: WinHTTP on Windows, the system libcurl on Linux, the Steam
   Deck, and macOS (loaded at runtime, never linked). Games can supply their own HTTP client with
   `rca_transport` (`rca/transport.h`).

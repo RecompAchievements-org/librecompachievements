@@ -12,6 +12,7 @@ add_executable(rca_tests
     json_test.cpp
     main.cpp
     random_test.cpp
+    session_test.cpp
     sha256_test.cpp
     signing_test.cpp
     transport_test.cpp

@@ -2,6 +2,7 @@
 #define RCA_CLIENT_HPP
 
 #include "rca/rca.h"
+#include "session.hpp"
 #include "signing.hpp"
 #include "transport/transport.hpp"
 
@@ -15,6 +16,8 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace rca {
 
@@ -33,6 +36,8 @@ struct ClientSettings {
      *  take milliseconds; it is always 1 in the SDK.
     **/
     double time_scale = 1.0;
+    std::optional<std::string> executable_path; // Nothing: the running process's executable.
+    std::string locale = "en";
 };
 
 /** The SDK client behind the C API. Public functions run on the game's thread and only queue
@@ -56,16 +61,44 @@ class Client {
     }
     bool poll(rca_event& out);
 
+    rca_result session_start(session::State state, std::optional<std::string> party_id);
+    rca_result session_set_toggle(std::string key, bool enabled);
+    rca_result session_set_mods(std::vector<session::Mod> mods);
+    rca_result presence_set(session::Presence presence);
+    rca_result session_end();
+
+    // The achievement list from the latest SESSION_STARTED that poll() returned (game thread).
+    [[nodiscard]] const std::vector<session::Achievement>& achievements() const {
+        return achievements_;
+    }
+    [[nodiscard]] rca_unlock_state unlock_state_of(std::string_view api_key_name) const;
+
     // Queues a log line for the next poll(); usable from any thread.
     void log(rca_log_level level, std::string message);
 
   private:
     using Clock = std::chrono::steady_clock;
 
-    enum class CommandType : std::uint8_t { link_begin, link_cancel, revoke_token };
+    enum class CommandType : std::uint8_t {
+        link_begin,
+        link_cancel,
+        revoke_token,
+        session_start,
+        session_toggle,
+        session_mods,
+        presence,
+        session_end,
+    };
     struct Command {
+        explicit Command(CommandType command_type, std::string command_text = {})
+            : type(command_type), text(std::move(command_text)) {}
+
         CommandType type;
-        std::string text; // Device name, or the token to revoke.
+        std::string text; // Device name, token, or toggle key.
+        bool enabled = false;
+        session::State state;
+        std::optional<std::string> party_id;
+        session::Presence presence;
     };
 
     struct Event {
@@ -75,6 +108,9 @@ class Client {
         std::string verification_uri_complete;
         std::string username;
         int number = 0; // expires_in_seconds, or the failure / update reason.
+        bool hardcore = false;
+        unsigned softcore_reasons = 0;
+        std::vector<session::Achievement> achievements;
     };
 
     struct LogLine {
@@ -90,7 +126,39 @@ class Client {
         int failed_attempts = 0;
     };
 
+    // The worker's view of the running session.
+    struct Session {
+        session::State state;
+        std::optional<std::string> party_id;
+        session::Presence presence;
+        std::string id; // Empty until the platform accepts the session.
+        bool hardcore = false;
+        unsigned softcore_reasons = 0;
+        std::chrono::seconds heartbeat_interval{45};
+        Clock::time_point next_start; // While not started: the next attempt.
+        Clock::time_point next_heartbeat;
+        bool update_pending = false; // Toggles or mods changed since the platform last heard.
+        Clock::time_point next_update;
+        int failed_attempts = 0;
+    };
+
+    void queue(Command command);
+
     // Worker thread.
+    void shut_down(const std::deque<Command>& pending);
+    [[nodiscard]] std::optional<Clock::time_point> next_due() const;
+    void do_due_work();
+    void start_session();
+    void retry_session_start(std::optional<std::chrono::seconds> delay);
+    void send_heartbeat();
+    void send_update();
+    void end_session(const std::string* token);
+    void session_failed(rca_session_failure reason);
+    void sign_out();
+    // Handles answers every session request shares; true when it handled `response`.
+    bool handle_session_problem(const HttpResponse& response, const std::string& code);
+    [[nodiscard]] std::string current_token();
+    [[nodiscard]] const std::string& build_hash();
     void run();
     void handle(const Command& command);
     void start_link(const std::string& device_name);
@@ -121,9 +189,15 @@ class Client {
 
     // Owned by the worker thread.
     std::optional<Link> link_;
+    std::optional<Session> session_;
+    std::optional<std::string> build_hash_;
     std::atomic<std::int64_t> clock_offset_seconds_{0};
 
+    // Owned by the game's thread.
     Event current_event_; // The event poll() last returned; its strings back the rca_event.
+    bool session_requested_ = false;
+    std::vector<session::Achievement> achievements_;
+
     std::thread worker_;
 };
 
