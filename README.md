@@ -67,6 +67,31 @@ target_link_libraries(my_recomp PRIVATE rca::rca)
 Or install it (`cmake --install build/release --prefix <dir>`) and use
 `find_package(librecompachievements 1 REQUIRED)` with the same `rca::rca` target.
 
+### Prebuilt releases
+
+Each [release](https://github.com/RecompAchievements-org/librecompachievements/releases) carries
+the SDK as a shared library, built and tested on each platform, so a game can use it without
+building it:
+
+| Package | Contents |
+|---|---|
+| `librecompachievements-<version>-windows-x64.zip` | `recompachievements.dll` (with Microsoft's runtime built in, so players need no redistributable), its import `.lib`, the `.pdb` debug symbols |
+| `librecompachievements-<version>-linux-x86_64.tar.gz` | `librecompachievements.so`, built in the Steam Runtime for SteamOS, the Steam Deck, and the Linux systems Steam supports |
+| `librecompachievements-<version>-macos-universal.tar.gz` | `librecompachievements.dylib` for Apple Silicon and Intel, macOS 11 or newer |
+
+Every package also has the headers, the CMake package files, and the licenses: unpack it and point
+`CMAKE_PREFIX_PATH` at it for `find_package(librecompachievements 1 REQUIRED)`. To link the SDK
+statically, build it from source as above.
+
+Check a download against the release's `SHA256SUMS.txt`, and that it was built by this repository's
+release workflow from that release:
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS.txt
+gh attestation verify librecompachievements-<version>-linux-x86_64.tar.gz \
+  --repo RecompAchievements-org/librecompachievements
+```
+
 ### The client and the event loop
 
 A game creates one client at startup, calls `rca_poll()` once per frame, and destroys the client

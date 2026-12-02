@@ -68,6 +68,7 @@ online session can stay hardcore; unlocks from a session played fully offline sy
 | `tools/mock-server/` | `mock_server.py`: the platform's SDK API in memory (Python 3.8+ standard library only), with signature checks and test-only `/__mock/*` controls. CTest runs the integration tests through `--run` |
 | `CMakePresets.json` | `debug`, `release`, `ci`, `asan`, `tsan`, `tidy`, `msvc` |
 | `.github/workflows/ci.yml` | CI on PRs into `develop`/`main`, summarized by the `CI result` check |
+| `.github/workflows/release.yml` | On a published GitHub release: checks the tag against the SDK version, builds and tests the shared library on Windows, Linux (Steam Runtime), and macOS (universal), attaches the packages and `SHA256SUMS.txt`, and signs build provenance (`actions/attest`). Run by hand, it's a dry run that attaches nothing |
 
 Before handing work back, run `cmake --preset ci`, `cmake --build --preset ci`, and
 `ctest --preset ci`, plus `clang-format --dry-run --Werror` on the changed C and C++ files. Run
@@ -161,6 +162,11 @@ the first time:
   50 characters (`feat(sdk): queue unlocks on disk`). Scope with the area changed, or `repo`.
 - Never stage secrets, build output, or local tooling folders.
 - Every user-visible change gets a line under `[Unreleased]` in `CHANGELOG.md`.
+- **Releasing** (the owner): on a `chore/` branch, move `[Unreleased]` in `CHANGELOG.md` under a
+  `[<version>] - <date>` heading, then merge `develop` into `main`. Publish a GitHub release whose
+  tag is `v` plus the version in `CMakeLists.txt` (e.g. `v1.0.0-alpha.1`), targeting `main`,
+  marked as a pre-release while in alpha; `release.yml` refuses a tag that doesn't match and attaches
+  the packages. Afterwards, raise `RCA_VERSION_PRERELEASE` (or the version) on `develop`.
 
 ## Rules
 

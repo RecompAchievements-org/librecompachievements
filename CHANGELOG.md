@@ -37,6 +37,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
   session when the platform considers the session expired. In this alpha, waiting unlocks live in
   memory.
 - The console example game (`examples/console`), run against the mock server in CI.
+- Prebuilt shared libraries on each release for Windows x64, Linux x86_64 (Steam Runtime), and
+  macOS (universal), with `SHA256SUMS.txt` and signed build provenance; the Windows package
+  includes debug symbols.
 - HTTPS through the operating system: WinHTTP on Windows, the system libcurl on Linux, the Steam
   Deck, and macOS (loaded at runtime, never linked). Games can supply their own HTTP client with
   `rca_transport` (`rca/transport.h`).
