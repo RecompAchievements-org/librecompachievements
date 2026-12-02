@@ -8,9 +8,15 @@ Shared rules for any AI coding agent working in this repository. Agent rules liv
 `librecompachievements` is the C/C++ client SDK of [RecompAchievements](https://recompachievements.org/),
 a community achievement-tracking platform for **native static recompilations and PC ports**. Recomps
 embed the SDK and call the platform's game-client API (`/api/sdk/v1/...`), which lives in
-[recompachievements-web](https://github.com/RecompAchievements-org/recompachievements-web). That
-repository's `docs/achievement-system.md` is the reference for sets, hardcore rules, scoring, and
-SDK operations; the SDK must follow it.
+[recompachievements-web](https://github.com/RecompAchievements-org/recompachievements-web). Two
+documents there are the SDK's references, and it must follow both:
+
+- [`docs/sdk-protocol.md`](https://github.com/RecompAchievements-org/recompachievements-web/blob/main/docs/sdk-protocol.md) — **the contract the SDK implements**: every endpoint,
+  request and response field, request signing, error code (with the SDK's action for each), and
+  versioning. A change the SDK needs goes into that document first, in its own web PR, before the
+  SDK code (RULE-003).
+- [`docs/achievement-system.md`](https://github.com/RecompAchievements-org/recompachievements-web/blob/main/docs/achievement-system.md) — the rules behind it: sets, hardcore and softcore,
+  offline play, and scoring.
 
 **Launch target: bbport** (Bloodborne, `bbport-pc` in the catalog) is the first recomp the SDK will
 support and its reference integration. Check every SDK decision against it:
@@ -36,12 +42,15 @@ online session can stay hardcore; unlocks from a session played fully offline sy
 - **No personal or account email addresses.** The only public addresses are
   `contact@recompachievements.org` (general, legal, takedowns) and
   `security@recompachievements.org` (vulnerabilities).
-- **Unlocks must not be forgeable.** SDK requests are signed with a per-game secret and checked by
+- **Unlocks must not be forgeable.** Every SDK request is signed with the game key and checked by
   the server. Never weaken, skip, or make the signing optional, even for testing; use test fixtures
-  instead.
+  instead. Sign each request when it is sent, never when it is queued, so a replaced key doesn't
+  strand queued unlocks.
 - **No defense details in docs.** Docs never describe how abuse protection works: no limits,
   thresholds, time windows, queue acceptance rules, anti-cheat methods, or heuristics. Say only
-  that a feature is protected (e.g. "signed"); the details live in code and private notes.
+  that a feature is protected (e.g. "signed"); the details live in code and private notes. The
+  signing format itself is protocol and is documented in `docs/sdk-protocol.md`; security never
+  relies on it being secret.
 - **License is `MIT OR Apache-2.0`.** Every dependency must allow the SDK to be shipped under
   both licenses and inside GPL-2.0 recomps: no copyleft, proprietary, "non-commercial only", or
   Apache-2.0-only dependencies. Flag any dependency before adding it.
@@ -51,13 +60,15 @@ online session can stay hardcore; unlocks from a session played fully offline sy
 | Path | Purpose |
 |---|---|
 | `include/rca/` | Public C API. Only plain C types and functions, marked `RCA_API`; no C++ types cross it |
-| `src/` | Implementation in C++17 |
+| `src/` | Implementation in C++17, in namespace `rca`: `crypto/` (SHA-256, HMAC-SHA256), `encoding` (base64url, hex), `json` (strict RFC 8259 reader and writer), `random` (OS secure randomness, nonces, UUIDs), `signing` (game keys and request signatures), `transport/` (HTTP: WinHTTP on Windows, libcurl loaded at runtime elsewhere, and the adapter for a game's own `rca_transport`), `protocol` (paths, user agent, problem codes, HTTP dates), `storage` (data folder and player token file), `session` (session request bodies and responses), `build_hash` (find and hash the game's executable), `client` (the client and its worker thread: device link, sessions, heartbeats, retries, events), `api.cpp` (the public C functions). Everything but the public API is built as the `rca_core` object library, linked into the SDK and directly into the tests (a shared SDK exports only `rca_*`) |
 | `cmake/` | Warning flags, the `version.h` template, and the package config template |
-| `tests/` | doctest unit tests, a C header test, and `tests/package` (an installed-package consumer) |
-| `examples/` | Example programs that use the SDK |
+| `tests/` | doctest unit tests (`client_test.cpp` drives the client against `fake_server.hpp`, a scripted platform, at 1/1000 time scale), the C API tests, a C header test, the mock-server integration tests, and `tests/package` (an installed-package consumer) |
+| `examples/` | `console/main.c`: a C99 console "game" using the whole API against the mock server (public example key only); CTest runs it through `mock_server.py --run` with `{url}` |
 | `third_party/` | Vendored libraries, each listed with version and license in `third_party/README.md` |
+| `tools/mock-server/` | `mock_server.py`: the platform's SDK API in memory (Python 3.8+ standard library only), with signature checks and test-only `/__mock/*` controls. CTest runs the integration tests through `--run` |
 | `CMakePresets.json` | `debug`, `release`, `ci`, `asan`, `tsan`, `tidy`, `msvc` |
 | `.github/workflows/ci.yml` | CI on PRs into `develop`/`main`, summarized by the `CI result` check |
+| `.github/workflows/release.yml` | On a published GitHub release: checks the tag against the SDK version, builds and tests the shared library on Windows, Linux (Steam Runtime), and macOS (universal), attaches the packages and `SHA256SUMS.txt`, and signs build provenance (`actions/attest`). Run by hand, it's a dry run that attaches nothing |
 
 Before handing work back, run `cmake --preset ci`, `cmake --build --preset ci`, and
 `ctest --preset ci`, plus `clang-format --dry-run --Werror` on the changed C and C++ files. Run
@@ -65,9 +76,69 @@ the `asan`, `tsan`, and `tidy` presets when changing threads, memory handling, o
 
 - The version is set in the root `CMakeLists.txt` (`project(VERSION …)` and
   `RCA_VERSION_PRERELEASE`); `rca/version.h` and `rca/export.h` are generated into the build
-  folder, never committed.
+  folder's `generated/rca/` (outside any `include/rca/` path, so clang-tidy skips them), never
+  committed.
 - The oldest supported toolchain is the Steam Runtime's (GCC 10, CMake 3.25; CI checks it). C++17
   only: no C++20 features. Public headers stay valid C99.
+- Internal headers are `.hpp` files with include guards (`RCA_<PATH>_HPP`); new sources go into
+  `rca_core` in the root `CMakeLists.txt`.
+- **Threading model:** public C functions run on the game's thread and only queue commands; one
+  worker thread per client does all networking and queues events and log lines, which
+  `rca_poll()` hands to the game. Never call the game's callbacks from the worker.
+- **Session order and tokens:** unlocks and toggle/mod updates of a session go through one ordered
+  outbox (`Session::outbox`), each update with its own state snapshot, so the platform sees them
+  in the order they happened. Every request of a session uses the token the session was started
+  with (`Session::token`), never the client's current one; shutdown handles pending commands in
+  the order the game gave them.
+- **Game-thread reads:** what the game reads synchronously (`rca_achievement_at`,
+  `rca_unlock_state_of`) belongs to the game's thread: the worker builds it and passes it through
+  an event, and `rca_poll()` adopts it. Never let the game read data the worker is changing.
+- **Config compatibility:** `rca_config` and other input structs only grow at the end; read each
+  field through `has_field`/`field_or` (or `has_option` for `rca_session_options`) in `api.cpp`, so
+  a game built with an older, smaller struct keeps working.
+- **Public enums** have explicit values that never change and end with a `…_MAX_ENUM =
+  0x7FFFFFFF` member, so any value a C caller passes is valid and the type stays 32 bits wide.
+- **Networking rules:** requests go only to `https://`, or plain `http://` to `localhost`,
+  `127.0.0.1`, or `[::1]` (`is_allowed_url`); certificates are always checked; redirects are never
+  followed; TLS 1.2 or newer; a request's timeout is a total deadline (libcurl's
+  `CURLOPT_TIMEOUT_MS`; WinHTTP runs asynchronously with the SDK's own deadline, because its
+  synchronous timeouts didn't fire reliably in CI). The SDK never links libcurl at build time;
+  its declarations are in `src/transport/curl_abi.hpp`, checked against `<curl/curl.h>` by
+  `tests/curl_abi_test.cpp`.
+- When the mock server changes, keep it matching recompachievements-web's `docs/sdk-protocol.md`;
+  test-only endpoints stay under `/__mock/`.
+- **JSON:** the SDK has its own reader and writer (`src/json.hpp`) instead of a vendored library,
+  whose global C symbols could clash with one the game links. It is strict (RFC 8259, valid UTF-8,
+  nesting capped at 32) and locale-independent; whole numbers are exact, others approximate (the
+  protocol only uses whole numbers).
+- **Cryptography:** the SDK implements only SHA-256 and HMAC-SHA256 (`src/crypto/`), each tested
+  against the official NIST and RFC 4231 vectors and the protocol's worked signing example. Ask
+  before adding any other primitive. Key material is wiped with `secure_zero` when no longer
+  needed, and signatures are compared with `constant_time_equal`.
+
+## Windows and timing-safe tests
+
+CI's Windows (MSVC) job is the only check that runs on real Windows; MinGW and Wine catch most
+problems but not MSVC's stricter warnings, Microsoft's WinHTTP, or a slower machine. Keep it green
+the first time:
+
+- **No MSVC-deprecated C library calls** in SDK code (`getenv`, `sprintf`, `strcpy`, `fopen`,
+  `localtime`, `strerror`, ...), and never silence warning C4996 there; tests may define
+  `_CRT_SECURE_NO_WARNINGS`. Use the safe or Win32 forms instead.
+- **Text from Windows is UTF-16.** Use the wide (`W`) APIs and `std::filesystem::path`, never the
+  ANSI ones: `getenv` returns the legacy code page, which breaks non-ASCII user folders.
+- **Windows network behaviour:** a refused connection takes about two seconds to fail, and
+  WinHTTP's synchronous timeouts don't fire (the SDK enforces its own deadline). Tests with
+  timeouts allow for both.
+- **Timing-safe tests.** At the tests' 1/1000 time scale, background work (heartbeats every 5 ms,
+  link polls, retries) can happen between any two steps of a test. Never assert exact request
+  counts, `requests().back()`, or that nothing happened in between: find the request you mean by
+  route, wait for a condition (`wait_until`), and `CAPTURE` the requests so a failure shows them.
+- **Stress new timing-sensitive tests** before handing them back: run them repeatedly under the
+  `tsan` preset with the CPU loaded (for example 50 rounds of 8 copies in parallel).
+- **Check Windows code without Windows:** compile changed files with MinGW
+  (`x86_64-w64-mingw32-g++-posix -std=c++17 -fsyntax-only` with the project's warnings) and run the
+  unit tests under Wine. Say in the hand-off what only CI's real Windows can confirm.
 
 ## Working conventions
 
@@ -91,6 +162,11 @@ the `asan`, `tsan`, and `tidy` presets when changing threads, memory handling, o
   50 characters (`feat(sdk): queue unlocks on disk`). Scope with the area changed, or `repo`.
 - Never stage secrets, build output, or local tooling folders.
 - Every user-visible change gets a line under `[Unreleased]` in `CHANGELOG.md`.
+- **Releasing** (the owner): on a `chore/` branch, move `[Unreleased]` in `CHANGELOG.md` under a
+  `[<version>] - <date>` heading, then merge `develop` into `main`. Publish a GitHub release whose
+  tag is `v` plus the version in `CMakeLists.txt` (e.g. `v1.0.0-alpha.1`), targeting `main`,
+  marked as a pre-release while in alpha; `release.yml` refuses a tag that doesn't match and attaches
+  the packages. Afterwards, raise `RCA_VERSION_PRERELEASE` (or the version) on `develop`.
 
 ## Rules
 
@@ -218,8 +294,18 @@ instruments, like an editor or a compiler.
 ## Domain vocabulary
 
 - **Recomp** — a native port produced by static recompilation of a console game.
-- **Game** — a recomp registered on the platform, identified by `slug` (e.g. `bbport-pc`).
-- **Achievement** — `api_key_name` (e.g. `BOSS_GASCOIGNE`) is the identifier the SDK sends.
+- **Game** — a recomp registered on the platform. The SDK identifies it by its permanent `gameId`
+  (a UUID), never by its `slug` (e.g. `bbport-pc`), which can be renamed and only appears in the
+  `User-Agent`.
+- **Game key** — the game's secret signing key (`rca_gk_…`), compiled only into its release builds
+  and never committed; development builds use a development key. Keys can be replaced: a retired key
+  answers `key_revoked`.
+- **Achievement** — `apiKeyName` (e.g. `BOSS_GASCOIGNE`) is the identifier the SDK sends; it never
+  changes once its set is published.
+- **Device link** — how a player connects a game to their account: the game shows a short code,
+  the player approves it on the website, and the game receives a **player token** for that game
+  only (`rca_pt_…`). The SDK stores it in the OS per-user data folder and never logs it.
+- **Party** — the co-op sessions of one run, grouped by a `partyId` the host game generates.
 - **Session** — one player playing one game, started by the SDK; records the build, toggles, and
   mods that decide whether each unlock is hardcore.
 - **Hardcore / softcore** — an unlock is hardcore only when its session started online with a
