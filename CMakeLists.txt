@@ -144,4 +144,8 @@ if(RCA_INSTALL)
         DESTINATION "${RCA_CMAKE_INSTALL_DIR}")
     install(FILES LICENSE-MIT LICENSE-APACHE
         DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+    # Debug symbols next to the Windows DLL, so crash reports from players can be read.
+    if(MSVC AND BUILD_SHARED_LIBS)
+        install(FILES "$<TARGET_PDB_FILE:rca>" DESTINATION "${CMAKE_INSTALL_BINDIR}" OPTIONAL)
+    endif()
 endif()
