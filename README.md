@@ -4,7 +4,8 @@ C/C++ client SDK for [RecompAchievements](https://recompachievements.org/): achi
 for native static recompilations.
 
 > 🚧 **Status: alpha, heading to Alpha v1.0.** Linking a player's account, sessions (achievements,
-> hardcore status, presence, co-op parties), and unlocks work against the protocol. Unlocks wait
+> hardcore status, presence, co-op parties), and unlocks work against the live platform API
+> (`https://api.recompachievements.org`, the default). Unlocks wait
 > in memory for now, so unsent ones are lost when the game exits; keeping them on disk, and fully
 > offline play, come next. The API may change during the alpha.
 
@@ -66,6 +67,23 @@ target_link_libraries(my_recomp PRIVATE rca::rca)
 
 Or install it (`cmake --install build/release --prefix <dir>`) and use
 `find_package(librecompachievements 1 REQUIRED)` with the same `rca::rca` target.
+
+### Your game on the platform
+
+A recomp's developers manage its game in the developer portal,
+[recompachievements.org/dev](https://recompachievements.org/dev). Developers are invited: write to
+[contact@recompachievements.org](mailto:contact@recompachievements.org) to be added to your game.
+In the portal:
+
+- **Game ID:** shown in the Game Keys section; the game passes it as `rca_config.game_id`. It
+  never changes and isn't secret.
+- **Game key:** issued in the Game Keys section and shown once; it goes only into release builds
+  (see [Shipping a release build](#shipping-a-release-build)).
+- **Achievement set:** written as a draft and sent for review; unlocks count only once a moderator
+  publishes it.
+- **Verified builds, toggles, and mods:** register each official build's SHA-256, classify every
+  option the game reports as an assist or allowed (an option that's on but not classified counts
+  as an assist), and list the mods allowed in hardcore.
 
 ### Prebuilt releases
 
@@ -242,11 +260,13 @@ built on GitHub Actions:
    An empty key makes `rca_client_create()` fail, and the game plays on without achievements, so
    builds from a plain checkout never need a key.
 
-4. For development, use the separate development key the platform gives you, or the mock server
-   with the protocol's example key, never the release key.
+4. For development, never use the release key. The platform only records real unlocks, so test
+   against the mock server with the protocol's example key, or against a local copy of the
+   platform ([recompachievements-web](https://github.com/RecompAchievements-org/recompachievements-web))
+   with a key it issues, and point `rca_config.api_base_url` at it.
 
 The SDK identifies each release by the SHA-256 of its executable: register the hashes of your
-official builds on the platform so they count as verified (and can earn hardcore unlocks).
+official builds in the developer portal so they count as verified (and can earn hardcore unlocks).
 
 ### Networking
 
