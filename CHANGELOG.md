@@ -8,6 +8,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
 
 ## [Unreleased]
 
+### Changed
+
+- The README explains where a game's ID, key, set, and verified builds come from (the platform's
+  developer portal), and how to test without the release key, now that the platform API is live.
+
 ## [1.0.0-alpha.1] - 2026-12-01
 
 The first alpha, for testing against the platform's SDK protocol. Known limitations: unlocks
