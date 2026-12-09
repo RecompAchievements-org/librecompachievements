@@ -148,8 +148,9 @@ Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 The project is in its early stages. Issues and ideas are welcome; please open an issue to discuss
 larger changes before a pull request. Write code, comments, docs, and commit messages in English,
-and update any documentation your change affects in the same pull request. AI-assisted
-contributions should follow [`AGENTS.md`](AGENTS.md).
+and update any documentation your change affects in the same pull request. CI also compares the
+library's ABI with the newest release, so a change that would break games built against it is
+caught. AI-assisted contributions should follow [`AGENTS.md`](AGENTS.md).
 
 **On AI assistance:** AI tools are used in the development of this project. Every change is
 reviewed and committed by a human maintainer, and only people are credited as contributors.
