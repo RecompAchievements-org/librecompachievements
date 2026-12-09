@@ -10,6 +10,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
 
 ### Added
 
+- An API reference built with Doxygen from the public headers, with the integration guide and the
+  console example, attached to every release as `librecompachievements-<version>-docs.zip`. Every
+  function now lists its parameters and results.
 - An integration guide for recomp developers, `docs/integrating.md`: setting up the game on the
   platform, adding the SDK to the build, the code a recomp needs (link screen, sessions, unlocks,
   co-op), offline play, testing, shipping a release build, and troubleshooting. The README keeps

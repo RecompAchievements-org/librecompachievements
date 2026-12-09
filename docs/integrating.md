@@ -3,8 +3,11 @@
 This guide takes a recomp from nothing to a release that earns achievements on
 [RecompAchievements](https://recompachievements.org/). It is written for the recomp's developers:
 you integrate the SDK yourselves, and this page covers each step in order. The API itself is
-documented in [`include/rca/rca.h`](../include/rca/rca.h), and
-[`examples/console/main.c`](../examples/console/main.c) shows every call working together.
+documented in
+[`include/rca/rca.h`](https://github.com/RecompAchievements-org/librecompachievements/blob/main/include/rca/rca.h)
+and in the API reference attached to each [release](#prebuilt-packages), and
+[`examples/console/main.c`](https://github.com/RecompAchievements-org/librecompachievements/blob/main/examples/console/main.c)
+shows every call working together.
 
 1. [Your game on the platform](#1-your-game-on-the-platform)
 2. [Adding the SDK to your build](#2-adding-the-sdk-to-your-build)
@@ -73,8 +76,9 @@ the SDK as a shared library, built and tested on each platform:
 | `librecompachievements-<version>-windows-x64.zip` | `recompachievements.dll` (with Microsoft's runtime built in, so players need no redistributable), its import `.lib`, the `.pdb` debug symbols |
 | `librecompachievements-<version>-linux-x86_64.tar.gz` | `librecompachievements.so`, built in the Steam Runtime for SteamOS, the Steam Deck, and the Linux systems Steam supports |
 | `librecompachievements-<version>-macos-universal.tar.gz` | `librecompachievements.dylib` for Apple Silicon and Intel, macOS 11 or newer |
+| `librecompachievements-<version>-docs.zip` | The API reference as HTML (open `html/index.html`), with this guide |
 
-Every package also has the headers, the CMake package files, and the licenses: unpack it, point
+Every library package also has the headers, the CMake package files, and the licenses: unpack it, point
 `CMAKE_PREFIX_PATH` at it, and use `find_package(librecompachievements 1 REQUIRED)` with the same
 `rca::rca` target. Ship the library next to your executable.
 
@@ -100,7 +104,7 @@ TLS library:
 
 The SDK never links libcurl at build time: a game starts and plays normally on a Linux system
 without it, only without achievements. A game that already has an HTTP client can supply its own
-instead through `rca_transport` in [`include/rca/transport.h`](../include/rca/transport.h). Either
+instead through `rca_transport` in [`include/rca/transport.h`](https://github.com/RecompAchievements-org/librecompachievements/blob/main/include/rca/transport.h). Either
 way, the SDK only sends requests over HTTPS (plain HTTP only to this computer, for development),
 checks certificates, and never follows redirects.
 
@@ -303,7 +307,7 @@ rca_client_destroy(client); /* Ends the session and sends what it can in time */
 
 Never use your release key during development: the platform records every real unlock. Instead:
 
-- **The mock server**, [`tools/mock-server/mock_server.py`](../tools/mock-server/mock_server.py)
+- **The mock server**, [`tools/mock-server/mock_server.py`](https://github.com/RecompAchievements-org/librecompachievements/blob/main/tools/mock-server/mock_server.py)
   (Python 3.8+, standard library only), is the platform's SDK API in memory, with the protocol's
   public example key. It approves link codes by itself, and its `/__mock/*` controls simulate
   outages and problems:
@@ -313,7 +317,7 @@ Never use your release key during development: the platform records every real u
   ```
 
   Point your game at it with `config.api_base_url = "http://127.0.0.1:8080"` and the example key
-  from [`examples/console/main.c`](../examples/console/main.c). Running the console example
+  from [`examples/console/main.c`](https://github.com/RecompAchievements-org/librecompachievements/blob/main/examples/console/main.c). Running the console example
   against it is a quick way to see the whole flow.
 - **A local copy of the platform**,
   [recompachievements-web](https://github.com/RecompAchievements-org/recompachievements-web), with
@@ -398,4 +402,4 @@ token, so they're safe to share in bug reports.
 
 Questions and ideas: [Discussions](https://github.com/RecompAchievements-org/librecompachievements/discussions).
 Bugs in the SDK: [issues](https://github.com/RecompAchievements-org/librecompachievements/issues).
-Security problems: see [SECURITY.md](../SECURITY.md).
+Security problems: see [SECURITY.md](https://github.com/RecompAchievements-org/librecompachievements/blob/main/SECURITY.md).

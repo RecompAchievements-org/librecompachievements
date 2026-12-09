@@ -44,6 +44,23 @@ jobs:
           git ls-files '*.c' '*.h' '*.cpp' '*.hpp' ':!:third_party/' \
             | xargs clang-format --dry-run --Werror
 
+  # The API reference: Doxygen fails on any warning, such as an undocumented public declaration.
+  docs:
+    name: API reference
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Doxygen
+        run: sudo apt-get update && sudo apt-get install -y doxygen
+
+      - name: Build the reference
+        run: |
+          mkdir -p build/docs
+          RCA_VERSION=ci doxygen docs/Doxyfile
+
   linux:
     name: Linux (${{ matrix.compiler }}, ${{ matrix.linkage }})
     runs-on: ubuntu-24.04
@@ -245,7 +262,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [format, linux, sanitizers, fuzz, tidy, steam-runtime, macos, windows]
+    needs: [format, docs, linux, sanitizers, fuzz, tidy, steam-runtime, macos, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
