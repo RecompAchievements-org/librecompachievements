@@ -78,7 +78,7 @@ typedef struct rca_config {
     **/
     const char* api_base_url;
 
-    /** Optional: folder for the SDK's files (the player token). NULL means the per-user folder of
+    /** Optional: folder for the SDK's files (the player token and unsent unlocks). NULL means the per-user folder of
      *  the operating system: %LOCALAPPDATA%\RecompAchievements on Windows,
      *  $XDG_DATA_HOME/RecompAchievements or ~/.local/share/RecompAchievements on Linux,
      *  ~/Library/Application Support/RecompAchievements on macOS.
@@ -257,7 +257,9 @@ RCA_API rca_result rca_link_begin(rca_client* client, const char* device_name);
 RCA_API rca_result rca_link_cancel(rca_client* client);
 
 /** Signs the game out: forgets the player token at once and asks the platform to revoke it.
- *  Does nothing if the game isn't linked.
+ *  Unlocks earned with that token get one try to be sent first; any still waiting are deleted
+ *  (the log says how many), never sent with another account. Does nothing if the game isn't
+ *  linked.
 **/
 RCA_API rca_result rca_unlink(rca_client* client);
 
@@ -297,8 +299,10 @@ RCA_API void rca_session_options_init(rca_session_options* options);
 /** Starts a session: one player playing this game, from now until rca_session_end() or
  *  rca_client_destroy(). RCA_EVENT_SESSION_STARTED follows once the platform accepts it, with the
  *  game's achievements available through rca_achievement_at(); RCA_EVENT_SESSION_FAILED if it
- *  can't. While the platform is unreachable the SDK keeps trying. Returns RCA_ERROR_NOT_LINKED
- *  without a linked player, RCA_ERROR_INVALID_STATE if a session is already running.
+ *  can't. While the platform is unreachable the SDK keeps trying, and the game plays on: unlocks
+ *  earned before the platform accepts the session sync later as an offline session (softcore).
+ *  Returns RCA_ERROR_NOT_LINKED without a linked player, RCA_ERROR_INVALID_STATE if a session is
+ *  already running.
 **/
 RCA_API rca_result rca_session_start(rca_client* client, const rca_session_options* options);
 
@@ -382,12 +386,13 @@ RCA_API rca_unlock_state rca_unlock_state_of(const rca_client* client, const cha
  *  already has it in a way this session can't improve, the result (outcome "already") comes
  *  without a request.
  *
- *  Works from rca_session_start() on, even before RCA_EVENT_SESSION_STARTED: unlocks wait for the
- *  session. Returns RCA_ERROR_INVALID_STATE without a session, RCA_ERROR_UNKNOWN_ACHIEVEMENT when
- *  the session's achievement list is known and the name isn't in it.
- *
- *  Alpha limitation: unlocks waiting to be sent live in memory; any not sent before the game exits
- *  are lost. A later version keeps them on disk.
+ *  Works from rca_session_start() on, even before RCA_EVENT_SESSION_STARTED. Unlocks earned
+ *  before the platform accepts the session are sent later as an offline session (softcore); those
+ *  earned after it go to the session and can count as hardcore. Unsent unlocks are kept on disk
+ *  in the data folder (rca_config.data_dir) and sent when the game runs again, results arriving
+ *  as ordinary events; they're deleted if the player signs out first. Returns
+ *  RCA_ERROR_INVALID_STATE without a session, RCA_ERROR_UNKNOWN_ACHIEVEMENT when the session's
+ *  achievement list is known and the name isn't in it.
 **/
 RCA_API rca_result rca_unlock(rca_client* client, const char* api_key_name);
 

@@ -43,6 +43,7 @@ add_library(rca_core OBJECT
     src/crypto/sha256.cpp
     src/encoding.cpp
     src/json.cpp
+    src/journal.cpp
     src/protocol.cpp
     src/random.cpp
     src/session.cpp

@@ -8,7 +8,25 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
 
 ## [Unreleased]
 
+### Added
+
+- Unsent unlocks are kept on disk in the data folder (`unlock_queue`, written atomically and
+  checked on load) and sent when the game runs again, so they survive the game exiting or
+  crashing. Unlocks of a session the platform accepted are replayed to it and can stay hardcore.
+  A damaged queue file is set aside as `unlock_queue.corrupt`; a second copy of the game running
+  at once keeps its unlocks in memory.
+- Fully offline play: unlocks earned before the platform accepts the session (a game started
+  without a connection, a slow start, a refused start) sync later as an offline session
+  (softcore). Offline sessions are resent with the same ID, so a retry never counts twice, and
+  are moved back in time if the computer's clock ran ahead of the platform's.
+
 ### Changed
+
+- Unlocks belong to the account they were earned with: a revoked link deletes the ones still
+  waiting, and `rca_unlink()` tries once to send them and deletes the rest. Both are logged with
+  the count. Earlier, they were kept for whichever account linked next.
+- Unlocks earned before the platform accepted the session go to an offline session instead of
+  the online one, as the protocol now requires.
 
 - The README explains where a game's ID, key, set, and verified builds come from (the platform's
   developer portal), and how to test without the release key, now that the platform API is live.

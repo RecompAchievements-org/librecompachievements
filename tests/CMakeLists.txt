@@ -9,6 +9,7 @@ add_executable(rca_tests
     client_test.cpp
     encoding_test.cpp
     hmac_test.cpp
+    journal_test.cpp
     json_test.cpp
     main.cpp
     random_test.cpp

@@ -110,6 +110,26 @@ std::optional<std::int64_t> parse_http_date(std::string_view text) {
            (std::int64_t{*minute} * 60) + *second;
 }
 
+std::optional<std::int64_t> parse_rfc3339(std::string_view text) {
+    // "2026-11-29T18:04:05Z", exactly as format_rfc3339 writes it.
+    if (text.size() != 20 || text[4] != '-' || text[7] != '-' || text[10] != 'T' ||
+        text[13] != ':' || text[16] != ':' || text[19] != 'Z') {
+        return std::nullopt;
+    }
+    const std::optional<int> year = parse_digits(text.substr(0, 4));
+    const std::optional<int> month = parse_digits(text.substr(5, 2));
+    const std::optional<int> day = parse_digits(text.substr(8, 2));
+    const std::optional<int> hour = parse_digits(text.substr(11, 2));
+    const std::optional<int> minute = parse_digits(text.substr(14, 2));
+    const std::optional<int> second = parse_digits(text.substr(17, 2));
+    if (!year || !month || !day || !hour || !minute || !second || *month < 1 || *month > 12 ||
+        *day < 1 || *day > 31 || *hour > 23 || *minute > 59 || *second > 60) {
+        return std::nullopt;
+    }
+    return (days_from_civil(*year, *month, *day) * 86400) + (std::int64_t{*hour} * 3600) +
+           (std::int64_t{*minute} * 60) + *second;
+}
+
 std::string format_rfc3339(std::int64_t unix_seconds) {
     // Howard Hinnant's civil_from_days, the inverse of days_from_civil.
     std::int64_t days = unix_seconds / 86400;

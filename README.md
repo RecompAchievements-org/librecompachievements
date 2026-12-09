@@ -5,9 +5,8 @@ for native static recompilations.
 
 > 🚧 **Status: alpha, heading to Alpha v1.0.** Linking a player's account, sessions (achievements,
 > hardcore status, presence, co-op parties), and unlocks work against the live platform API
-> (`https://api.recompachievements.org`, the default). Unlocks wait
-> in memory for now, so unsent ones are lost when the game exits; keeping them on disk, and fully
-> offline play, come next. The API may change during the alpha.
+> (`https://api.recompachievements.org`, the default). Unsent unlocks are kept on disk and synced
+> when the game runs again, so offline play works too. The API may change during the alpha.
 
 The SDK is written in C++17 and exposes a plain C API (`include/rca/rca.h`), so any C or C++
 recomp can use it. It builds on Windows, Linux (including the Steam Deck), and macOS. It talks to
@@ -202,6 +201,8 @@ rca_session_end(client);
 ```
 
 - While the platform can't be reached, the session keeps trying to start; the game plays on.
+  Unlocks earned before the platform accepts the session sync as an offline session (softcore),
+  so a game started without a connection still records them.
 - **Co-op:** the host calls `rca_party_id_generate()` and shares the ID through the game's own
   networking; every player passes it in `rca_session_options.party_id`. Each player still has
   their own session and unlocks.
@@ -221,18 +222,24 @@ case RCA_EVENT_UNLOCK_REJECTED: /* data.unlock_rejected: e.g. a name the platfor
     break;
 ```
 
-- Unlocks work from `rca_session_start()` on; earned before the platform accepts the session, they
-  wait for it. They're sent in the order they happened, together with toggle and mod changes, so
-  each one is judged against the state it was earned in, with the time it was earned.
-- While the platform can't be reached, they wait and are retried. A session that failed to start
-  (for example, the player hasn't confirmed their email) or a revoked link keeps them for the next
-  session; a session the platform considers expired sends them as an offline session (softcore).
+- Unlocks work from `rca_session_start()` on. Those earned before the platform accepts the session
+  are sent as an offline session (softcore); those earned after it go to the session, in the order
+  they happened, together with toggle and mod changes, so each one is judged against the state it
+  was earned in, with the time it was earned.
+- While the platform can't be reached, they wait and are retried. Unsent unlocks are kept on disk
+  in the data folder (`rca_config.data_dir`), so they survive the game exiting or crashing, and are
+  sent at the next run: those of a session the platform accepted can still count as hardcore; a
+  session the platform considers expired sends them as an offline session (softcore). A session
+  that failed to start (for example, the player hasn't confirmed their email) keeps them until the
+  player can earn achievements.
+- Unlocks belong to the account they were earned with: when the link is revoked, or after
+  `rca_unlink()` has tried once to send them, any still waiting are deleted (the log says how many).
+- Only one copy of the game uses the queue on disk at a time; a second copy running at once keeps
+  its unlocks in memory (the log says so).
 - Nothing is sent when nothing can change (the player already has it in hardcore, or in softcore
   while the session is softcore): the result arrives at once.
 - `rca_unlink()`, `rca_session_end()`, and `rca_client_destroy()` send what's waiting first, with
-  the token the session started with.
-- **Alpha limitation:** waiting unlocks live in memory. Any not sent before the game exits are lost
-  (the log says how many); a later version keeps them on disk.
+  the token the session started with; what can't be sent in time stays on disk.
 
 ### Shipping a release build
 

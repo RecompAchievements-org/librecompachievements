@@ -140,6 +140,18 @@ TEST_CASE("Unix times format as RFC 3339 UTC, the way the protocol sends them") 
     CHECK(rca::protocol::format_rfc3339(253402300799) == "9999-12-31T23:59:59Z");
 }
 
+TEST_CASE("RFC 3339 times read back to the Unix time they were written from") {
+    for (const std::int64_t time : {std::int64_t{0}, std::int64_t{1795975446},
+                                    std::int64_t{951782400}, std::int64_t{253402300799}}) {
+        CHECK(rca::protocol::parse_rfc3339(rca::protocol::format_rfc3339(time)) == time);
+    }
+    CHECK_FALSE(rca::protocol::parse_rfc3339("2026-11-29T18:04:06").has_value());
+    CHECK_FALSE(rca::protocol::parse_rfc3339("2026-11-29 18:04:06Z").has_value());
+    CHECK_FALSE(rca::protocol::parse_rfc3339("2026-13-29T18:04:06Z").has_value());
+    CHECK_FALSE(rca::protocol::parse_rfc3339("2026-11-29T24:04:06Z").has_value());
+    CHECK_FALSE(rca::protocol::parse_rfc3339("2026-11-29T18:04:06+01:00").has_value());
+}
+
 TEST_CASE("unlock and offline-session bodies, and their answers, follow the protocol") {
     const rca::session::Unlock unlock{"BOSS_GASCOIGNE", "2026-11-29T18:04:05Z"};
     CHECK(rca::session::unlock_body(unlock) ==
