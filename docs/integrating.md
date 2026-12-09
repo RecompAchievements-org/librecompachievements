@@ -320,8 +320,45 @@ Never use your release key during development: the platform records every real u
   from [`examples/console/main.c`](https://github.com/RecompAchievements-org/librecompachievements/blob/main/examples/console/main.c). Running the console example
   against it is a quick way to see the whole flow.
 - **A local copy of the platform**,
-  [recompachievements-web](https://github.com/RecompAchievements-org/recompachievements-web), with
-  a game and key it issues, for testing your achievement set and the portal settings end to end.
+  [recompachievements-web](https://github.com/RecompAchievements-org/recompachievements-web), runs
+  the real website and API on your computer: your own achievement set, key, verified builds,
+  toggles, and mods, end to end. See [Testing against a local platform](#testing-against-a-local-platform).
+
+### Testing against a local platform
+
+Everything here stays on your computer: accounts, keys, and unlocks on the local platform are
+separate from recompachievements.org.
+
+1. **Run the platform.** Follow "Getting started" in the recompachievements-web README: the
+   database (`docker compose up -d`), the API (on `http://localhost:5080`), and the website
+   (`npm run dev`, on `http://localhost:3000`). The local platform sends no email: confirmation
+   links are printed in the API's console instead.
+2. **Create two accounts** on `http://localhost:3000`: one for you as the game's developer, and one
+   as the reviewer who publishes your set. A set only goes live once someone who doesn't develop
+   the game approves it, locally too. Confirm both with the links from the API's console.
+3. **Make the reviewer an admin.** A new local database has no admin yet, so give the role once,
+   directly in the local database:
+
+   ```bash
+   docker compose exec postgres psql -U recomp -d recompachievements \
+     -c "UPDATE users SET role = 'admin' WHERE username = 'your-reviewer-name';"
+   ```
+
+4. **Create your game.** Signed in as the reviewer, open `/admin`, create the game, and add your
+   developer account to it.
+5. **Set it up as the developer.** In the developer portal (`/dev`), the same steps as on the real
+   platform ([section 1](#1-your-game-on-the-platform)): write the achievement set (or import your
+   CSV file) and send it for review, issue a game key, register the SHA-256 of your build, and
+   classify your toggles and mods. Note the game ID and the key: they only work on this local
+   platform.
+6. **Publish the set.** Signed in as the reviewer, open `/moderation/sets` and approve it.
+7. **Point your game at it:** `config.api_base_url = "http://localhost:5080"`, with the local game
+   ID and key. Link it as a player would: the game shows a code, and you approve it at
+   `http://localhost:3000/link`, signed in with either account.
+
+To test a lost connection, stop the API while you play and start it again; to test a fully offline
+session, start the game while the API is stopped. Your unlocks show up on your profile on the
+local website, with a Hardcore badge on the hardcore ones.
 
 Things worth testing before a release: linking and unlinking; an unlock while online; an unlock
 with the network unplugged, then reconnecting; starting the game offline; quitting right after an
