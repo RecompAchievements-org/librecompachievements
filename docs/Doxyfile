@@ -1,5 +1,6 @@
 # Doxygen settings for the SDK's API reference. Only settings that differ from Doxygen's defaults.
-# Run from the repository root: RCA_VERSION=1.0.0 doxygen docs/Doxyfile
+# Run from the repository root: mkdir -p build/docs && RCA_VERSION=1.0.0 doxygen docs/Doxyfile
+# (Doxygen creates only the last folder of OUTPUT_DIRECTORY, so build/docs must exist.)
 # The HTML goes to build/docs/html. Any warning fails the run, so every public declaration must be
 # documented.
 

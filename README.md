@@ -61,7 +61,7 @@ The public headers are documented in Doxygen form, and the HTML reference (the h
 [Doxygen](https://www.doxygen.nl/) 1.9.8 or newer from the repository root:
 
 ```bash
-RCA_VERSION=dev doxygen docs/Doxyfile   # writes build/docs/html/index.html
+mkdir -p build/docs && RCA_VERSION=dev doxygen docs/Doxyfile   # writes build/docs/html/index.html
 ```
 
 Any warning fails the run, so every public declaration needs its documentation. CI builds it on

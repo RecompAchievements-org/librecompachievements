@@ -196,7 +196,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y doxygen
 
       - name: Build the reference
-        run: doxygen docs/Doxyfile
+        run: |
+          mkdir -p build/docs
+          doxygen docs/Doxyfile
 
       - name: Package
         run: |

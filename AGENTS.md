@@ -77,7 +77,7 @@ Before handing work back, run `cmake --preset ci`, `cmake --build --preset ci`, 
 the `asan`, `tsan`, and `tidy` presets when changing threads, memory handling, or many sources,
 and the `fuzz` preset (each target for a few minutes) when changing the JSON or unlock queue
 reader; add a seed to `tests/fuzz/corpus/` for each new input shape that its target accepts.
-When changing a public header or a doc page, run `RCA_VERSION=dev doxygen docs/Doxyfile`
+When changing a public header or a doc page, run `mkdir -p build/docs && RCA_VERSION=dev doxygen docs/Doxyfile`
 (Doxygen 1.9.8, as on CI's Ubuntu 24.04; any warning fails it).
 
 - The version is set in the root `CMakeLists.txt` (`project(VERSION …)` and

@@ -57,7 +57,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y doxygen
 
       - name: Build the reference
-        run: RCA_VERSION=ci doxygen docs/Doxyfile
+        run: |
+          mkdir -p build/docs
+          RCA_VERSION=ci doxygen docs/Doxyfile
 
   linux:
     name: Linux (${{ matrix.compiler }}, ${{ matrix.linkage }})
