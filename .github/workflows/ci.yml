@@ -61,6 +61,71 @@ jobs:
           mkdir -p build/docs
           RCA_VERSION=ci doxygen docs/Doxyfile
 
+  # Compares the shared library's ABI with the newest release: a game built against that release
+  # must keep working with this one. During alpha an ABI change is allowed (and noted in
+  # CHANGELOG.md), so it only adds a warning; from 1.0 it will fail the job. The job fails now only
+  # if the check itself can't run. abigail-tools is a CI-only tool (LGPL): nothing from it ships.
+  abi:
+    name: ABI check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # The release tags.
+
+      - name: Install Ninja and abigail-tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build abigail-tools
+
+      - name: Build the newest release and this change
+        run: |
+          base="$(git -c versionsort.suffix=- tag --list 'v*' --sort=-version:refname | head -n 1)"
+          if [ -z "$base" ]; then
+            echo "::error::No release tag (v*) to compare with."
+            exit 1
+          fi
+          echo "Comparing with $base"
+          echo "BASE_TAG=$base" >> "$GITHUB_ENV"
+          git worktree add --detach "$RUNNER_TEMP/base" "$base"
+          for side in base head; do
+            if [ "$side" = base ]; then source="$RUNNER_TEMP/base"; else source="$PWD"; fi
+            cmake -S "$source" -B "$RUNNER_TEMP/build-$side" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+              -DBUILD_SHARED_LIBS=ON -DRCA_BUILD_TESTS=OFF -DRCA_BUILD_EXAMPLES=OFF -DRCA_INSTALL=ON
+            cmake --build "$RUNNER_TEMP/build-$side"
+            cmake --install "$RUNNER_TEMP/build-$side" --prefix "$RUNNER_TEMP/$side"
+          done
+
+      # abidiff's exit status is a bit field: 1 = it failed, 2 = usage error, 4 = the ABI changed,
+      # 8 = a function or variable was removed. Only the public headers' types count.
+      - name: Compare
+        run: |
+          status=0
+          abidiff --headers-dir1 "$RUNNER_TEMP/base/include" --headers-dir2 "$RUNNER_TEMP/head/include" \
+            "$RUNNER_TEMP/base/lib/librecompachievements.so" \
+            "$RUNNER_TEMP/head/lib/librecompachievements.so" > abi-report.txt || status=$?
+          cat abi-report.txt
+          {
+            echo "### ABI compared with $BASE_TAG"
+            echo
+            if [ "$status" -eq 0 ]; then
+              echo "No change to the public ABI."
+            else
+              echo '```'
+              cat abi-report.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ $((status & 3)) -ne 0 ]; then
+            echo "::error::abidiff couldn't compare the libraries (exit status $status)."
+            exit 1
+          fi
+          # abidiff marks only removed functions and variables as incompatible: a changed struct
+          # layout gets just "changed", so every change needs a look.
+          if [ $((status & 12)) -ne 0 ]; then
+            echo "::warning::The public ABI changed since $BASE_TAG (see the job summary). Allowed during alpha; note it in CHANGELOG.md if it can break games built against $BASE_TAG."
+          fi
+
   linux:
     name: Linux (${{ matrix.compiler }}, ${{ matrix.linkage }})
     runs-on: ubuntu-24.04
@@ -262,7 +327,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [format, docs, linux, sanitizers, fuzz, tidy, steam-runtime, macos, windows]
+    needs: [format, docs, abi, linux, sanitizers, fuzz, tidy, steam-runtime, macos, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
