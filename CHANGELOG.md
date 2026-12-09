@@ -15,8 +15,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
   function now lists its parameters and results.
 - An integration guide for recomp developers, `docs/integrating.md`: setting up the game on the
   platform, adding the SDK to the build, the code a recomp needs (link screen, sessions, unlocks,
-  co-op), offline play, testing, shipping a release build, and troubleshooting. The README keeps
-  a short quick start.
+  co-op), offline play, testing (with the mock server or a local copy of the platform), shipping a
+  release build, and troubleshooting. The README keeps a short quick start.
 
 ## [1.0.0-alpha.2] - 2026-12-09
 
