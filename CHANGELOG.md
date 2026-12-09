@@ -8,6 +8,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
 
 ## [Unreleased]
 
+### Added
+
+- An integration guide for recomp developers, `docs/integrating.md`: setting up the game on the
+  platform, adding the SDK to the build, the code a recomp needs (link screen, sessions, unlocks,
+  co-op), offline play, testing, shipping a release build, and troubleshooting. The README keeps
+  a short quick start.
+
 ## [1.0.0-alpha.2] - 2026-12-09
 
 Offline play and resilience: unlocks now survive the game exiting or crashing, and a game started
