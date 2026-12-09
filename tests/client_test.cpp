@@ -2,6 +2,8 @@
 #include "crypto/sha256.hpp"
 #include "encoding.hpp"
 #include "fake_server.hpp"
+#include "journal.hpp"
+#include "protocol.hpp"
 #include "random.hpp"
 #include "storage.hpp"
 
@@ -50,6 +52,9 @@ class TemporaryFolder {
     }
     [[nodiscard]] fs::path token_file() const {
         return path_ / kGameId / "player_token";
+    }
+    [[nodiscard]] fs::path queue_file() const {
+        return path_ / kGameId / "unlock_queue";
     }
 
   private:
@@ -841,62 +846,95 @@ TEST_CASE("unlocks the platform refuses are reported, and the rest go on") {
 
 TEST_CASE("an expired session's unlocks go out as an offline session, and a new one starts") {
     FakeServer server;
-    // The first start waits (50 ms at this time scale), so both unlocks are queued before any
-    // request goes out, however slow the machine.
-    Reply busy = FakeServer::problem(503, "");
-    busy.headers.push_back({"Retry-After", "50"});
-    server.on(kSessions, {busy, FakeServer::json(201, kSessionStarted)});
     server.on(kUnlocks, {FakeServer::problem(409, "session_expired")});
     server.on(
         kOffline,
         {FakeServer::json(
-            200, R"({"unlocks":[{"apiKeyName":"TEST_ONE","result":"unlocked","mode":"softcore"},)"
-                 R"({"apiKeyName":"TEST_TWO","result":"unknown_achievement"}]})")});
-    server.on("POST " + kSessionPath + "/heartbeat", {Reply{204, {}, {}, {}}});
+            200,
+            R"({"unlocks":[{"apiKeyName":"TEST_ONE","result":"unlocked","mode":"softcore"}]})")});
     TemporaryFolder folder;
-    auto client = make_linked_client(server, folder);
-    REQUIRE(client->session_start(sample_state(), std::nullopt) == RCA_OK);
+    auto client = started_client(server, folder);
     REQUIRE(client->unlock("TEST_ONE") == RCA_OK);
-    REQUIRE(client->unlock("TEST_TWO") == RCA_OK);
 
     const std::optional<rca_event> result = next_event_of(*client, RCA_EVENT_UNLOCK_RESULT);
     REQUIRE(result.has_value());
     CHECK(std::string(result->data.unlock_result.api_key_name) == "TEST_ONE");
     CHECK(result->data.unlock_result.state == RCA_UNLOCK_SOFTCORE);
-    const std::optional<rca_event> rejected = next_event_of(*client, RCA_EVENT_UNLOCK_REJECTED);
-    REQUIRE(rejected.has_value());
-    CHECK(std::string(rejected->data.unlock_rejected.api_key_name) == "TEST_TWO");
-    REQUIRE(wait_until([&] { return server.count(kSessions) == 3; })); // busy, first, new one.
+    REQUIRE(wait_until([&] { return server.count(kSessions) == 2; })); // The first, a new one.
+
+    const std::vector<rca::HttpRequest> offline = requests_to(server, kOffline);
+    CAPTURE(routes_without_heartbeats(server).size());
+    REQUIRE(offline.size() == 1);
+    CHECK(offline[0].body.find(R"("apiKeyName":"TEST_ONE")") != std::string::npos);
+    CHECK(offline[0].body.find(R"("startedAt":")") != std::string::npos);
+    CHECK(header(offline[0], "Authorization") == "Bearer rca_pt_session-token");
+    CHECK(requests_to(server, kUnlocks).size() == 1);
+    CHECK(server.all_signed_correctly());
+}
+
+TEST_CASE("unlocks earned before the platform accepts the session go out as an offline session") {
+    FakeServer server;
+    // The first start waits (50 ms at this time scale), so the unlock is earned before any
+    // session is accepted, however slow the machine.
+    Reply busy = FakeServer::problem(503, "");
+    busy.headers.push_back({"Retry-After", "50"});
+    server.on(kSessions, {busy, FakeServer::json(201, kSessionStarted)});
+    server.on("POST " + kSessionPath + "/heartbeat", {Reply{204, {}, {}, {}}});
+    server.on(
+        kOffline,
+        {FakeServer::json(
+            200,
+            R"({"unlocks":[{"apiKeyName":"TEST_ONE","result":"unlocked","mode":"softcore"}]})")});
+    server.on(kUnlocks, {unlock_reply("TEST_TWO", "unlocked", "hardcore")});
+    TemporaryFolder folder;
+    auto client = make_linked_client(server, folder);
+    REQUIRE(client->session_start(sample_state(), std::nullopt) == RCA_OK);
+    REQUIRE(client->unlock("TEST_ONE") == RCA_OK);
+    REQUIRE(next_event_of(*client, RCA_EVENT_SESSION_STARTED).has_value());
+    const std::optional<rca_event> offline_result = next_event_of(*client, RCA_EVENT_UNLOCK_RESULT);
+    REQUIRE(offline_result.has_value());
+    CHECK(offline_result->data.unlock_result.state == RCA_UNLOCK_SOFTCORE);
+
+    // Earned once the session is accepted: online, and it can be hardcore.
+    REQUIRE(client->unlock("TEST_TWO") == RCA_OK);
+    const std::optional<rca_event> online_result = next_event_of(*client, RCA_EVENT_UNLOCK_RESULT);
+    REQUIRE(online_result.has_value());
+    CHECK(online_result->data.unlock_result.state == RCA_UNLOCK_HARDCORE);
 
     const std::vector<rca::HttpRequest> offline = requests_to(server, kOffline);
     REQUIRE(offline.size() == 1);
     CHECK(offline[0].body.find(R"("apiKeyName":"TEST_ONE")") != std::string::npos);
-    CHECK(offline[0].body.find(R"("apiKeyName":"TEST_TWO")") != std::string::npos);
-    CHECK(offline[0].body.find(R"("startedAt":")") != std::string::npos);
-    CHECK(requests_to(server, kUnlocks).size() == 1); // TEST_TWO went offline, not to a session.
-    CHECK(server.all_signed_correctly());
+    const std::vector<rca::HttpRequest> online = requests_to(server, kUnlocks);
+    REQUIRE(online.size() == 1);
+    CHECK(online[0].body.find(R"("apiKeyName":"TEST_TWO")") != std::string::npos);
 }
 
-TEST_CASE("unlocks earned while a session can't start wait for the next one") {
+TEST_CASE("unlocks earned while a session can't start go offline once the account can earn them") {
     FakeServer server;
     server.on(kSessions,
               {FakeServer::problem(403, "cannot_collect"), FakeServer::json(201, kSessionStarted)});
-    server.on(kUnlocks, {unlock_reply("TEST_ONE", "unlocked", "hardcore")});
     server.on("POST " + kSessionPath + "/heartbeat", {Reply{204, {}, {}, {}}});
+    server.on(
+        kOffline,
+        {FakeServer::json(
+            200,
+            R"({"unlocks":[{"apiKeyName":"TEST_ONE","result":"unlocked","mode":"softcore"}]})")});
     TemporaryFolder folder;
     auto client = make_linked_client(server, folder);
 
-    // Earned before the platform answered: it waits for the session.
     REQUIRE(client->session_start(sample_state(), std::nullopt) == RCA_OK);
     REQUIRE(client->unlock("TEST_ONE") == RCA_OK);
     REQUIRE(next_event_of(*client, RCA_EVENT_SESSION_FAILED).has_value());
     CHECK(client->unlock("TEST_ONE") == RCA_ERROR_INVALID_STATE); // No session now.
+    CHECK(server.count(kOffline) == 0); // It would be refused the same way: it waits.
 
-    // The player confirms their email; the game starts again and the unlock goes out.
+    // The player confirms their email; the game starts again and the unlock goes out, softcore.
     REQUIRE(client->session_start(sample_state(), std::nullopt) == RCA_OK);
     const std::optional<rca_event> result = next_event_of(*client, RCA_EVENT_UNLOCK_RESULT);
     REQUIRE(result.has_value());
     CHECK(std::string(result->data.unlock_result.api_key_name) == "TEST_ONE");
+    CHECK(result->data.unlock_result.state == RCA_UNLOCK_SOFTCORE);
+    CHECK(server.count(kUnlocks) == 0);
 }
 
 TEST_CASE("ending the session, unlinking, or exiting sends waiting unlocks first") {
@@ -948,4 +986,221 @@ TEST_CASE("unlocks need a session") {
     TemporaryFolder folder;
     auto client = make_linked_client(server, folder);
     CHECK(client->unlock("TEST_ONE") == RCA_ERROR_INVALID_STATE);
+}
+
+// The unlock queue on disk ------------------------------------------------------------------
+
+namespace {
+
+bool logged(const Captured& captured, const std::string& text) {
+    for (const std::string& line : captured.logs) {
+        if (line.find(text) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const Reply kOfflineOk = FakeServer::json(
+    200, R"({"unlocks":[{"apiKeyName":"TEST_ONE","result":"unlocked","mode":"softcore"}]})");
+
+} // namespace
+
+TEST_CASE("unlocks still waiting when the game exits are sent to their session at the next run") {
+    TemporaryFolder folder;
+    {
+        FakeServer offline;
+        offline.on(kUnlocks, {FakeServer::failure(rca::TransportError::network)});
+        auto client = started_client(offline, folder);
+        REQUIRE(client->unlock("TEST_ONE") == RCA_OK);
+        REQUIRE(wait_until([&] { return offline.count(kUnlocks) >= 1; }));
+    }
+    CHECK(fs::exists(folder.queue_file()));
+
+    FakeServer online;
+    online.on(kUnlocks, {unlock_reply("TEST_ONE", "unlocked", "hardcore")});
+    auto client = make_linked_client(online, folder);
+    const std::optional<rca_event> result = next_event_of(*client, RCA_EVENT_UNLOCK_RESULT);
+    REQUIRE(result.has_value());
+    CHECK(result->data.unlock_result.state == RCA_UNLOCK_HARDCORE); // Still its own session.
+    const std::vector<rca::HttpRequest> sent = requests_to(online, kUnlocks);
+    REQUIRE(sent.size() == 1);
+    CHECK(header(sent[0], "Authorization") == "Bearer rca_pt_session-token");
+    REQUIRE(wait_until([&] { return !fs::exists(folder.queue_file()); }));
+}
+
+TEST_CASE("a session the platform never accepted syncs as an offline session at the next run") {
+    TemporaryFolder folder;
+    {
+        FakeServer unreachable;
+        unreachable.on(kSessions, {FakeServer::failure(rca::TransportError::network)});
+        auto client = make_linked_client(unreachable, folder);
+        REQUIRE(client->session_start(sample_state(), std::nullopt) == RCA_OK);
+        REQUIRE(client->unlock("TEST_ONE") == RCA_OK);
+        REQUIRE(wait_until([&] { return fs::exists(folder.queue_file()); }));
+    }
+
+    FakeServer online;
+    online.on(kOffline, {kOfflineOk});
+    auto client = make_linked_client(online, folder);
+    const std::optional<rca_event> result = next_event_of(*client, RCA_EVENT_UNLOCK_RESULT);
+    REQUIRE(result.has_value());
+    CHECK(result->data.unlock_result.state == RCA_UNLOCK_SOFTCORE);
+    const std::vector<rca::HttpRequest> sent = requests_to(online, kOffline);
+    REQUIRE(sent.size() == 1);
+    CHECK(sent[0].body.find(R"("apiKeyName":"TEST_ONE")") != std::string::npos);
+    CHECK(sent[0].body.find(R"("infinite_health":false)") != std::string::npos);
+    CHECK(online.all_signed_correctly());
+}
+
+TEST_CASE("an offline session is sent once, with the same session ID when retried") {
+    TemporaryFolder folder;
+    {
+        FakeServer unreachable;
+        unreachable.on(kSessions, {FakeServer::failure(rca::TransportError::network)});
+        auto client = make_linked_client(unreachable, folder);
+        REQUIRE(client->session_start(sample_state(), std::nullopt) == RCA_OK);
+        REQUIRE(client->unlock("TEST_ONE") == RCA_OK);
+        REQUIRE(wait_until([&] { return fs::exists(folder.queue_file()); }));
+    }
+    FakeServer flaky;
+    flaky.on(kOffline, {FakeServer::problem(503, ""), kOfflineOk});
+    auto client = make_linked_client(flaky, folder);
+    REQUIRE(next_event_of(*client, RCA_EVENT_UNLOCK_RESULT).has_value());
+    const std::vector<rca::HttpRequest> sent = requests_to(flaky, kOffline);
+    REQUIRE(sent.size() == 2);
+    const auto session_id = [](const std::string& body) {
+        return body.substr(body.find(R"("sessionId":")"), 52);
+    };
+    CHECK(session_id(sent[0].body) == session_id(sent[1].body));
+}
+
+TEST_CASE("a recovered session the platform no longer takes goes out as an offline session") {
+    TemporaryFolder folder;
+    {
+        FakeServer offline;
+        offline.on(kUnlocks, {FakeServer::failure(rca::TransportError::network)});
+        auto client = started_client(offline, folder);
+        REQUIRE(client->unlock("TEST_ONE") == RCA_OK);
+        REQUIRE(wait_until([&] { return offline.count(kUnlocks) >= 1; }));
+    }
+    FakeServer online;
+    online.on(kUnlocks, {FakeServer::problem(409, "session_expired")});
+    online.on(kOffline, {kOfflineOk});
+    auto client = make_linked_client(online, folder);
+    const std::optional<rca_event> result = next_event_of(*client, RCA_EVENT_UNLOCK_RESULT);
+    REQUIRE(result.has_value());
+    CHECK(result->data.unlock_result.state == RCA_UNLOCK_SOFTCORE);
+    CHECK(requests_to(online, kOffline).size() == 1);
+}
+
+TEST_CASE("a revoked link discards what it earned instead of sending it with another link") {
+    TemporaryFolder folder;
+    FakeServer server;
+    server.on(kUnlocks, {FakeServer::failure(rca::TransportError::network)});
+    auto client = started_client(server, folder);
+    REQUIRE(client->unlock("TEST_ONE") == RCA_OK);
+    REQUIRE(wait_until([&] { return server.count(kUnlocks) >= 1; }));
+    server.on("POST " + kSessionPath + "/heartbeat", {FakeServer::problem(401, "invalid_token")});
+    REQUIRE(next_event_of(*client, RCA_EVENT_SIGNED_OUT).has_value());
+    REQUIRE(wait_until([&] { return !fs::exists(folder.queue_file()); }));
+    client.reset();
+    CHECK_FALSE(fs::exists(folder.queue_file()));
+    CHECK(server.count(kOffline) == 0);
+}
+
+TEST_CASE("unlinking tries to send what's waiting once, then discards the rest") {
+    TemporaryFolder folder;
+    Captured captured;
+    FakeServer server;
+    server.on(kUnlocks, {FakeServer::failure(rca::TransportError::network)});
+    server.on(kRevoke, {Reply{204, {}, {}, {}}});
+    server.on(kSessions, {FakeServer::json(201, kSessionStarted)});
+    server.on("POST " + kSessionPath + "/heartbeat", {Reply{204, {}, {}, {}}});
+    auto client = make_linked_client(server, folder, &captured);
+    REQUIRE(client->session_start(sample_state(), std::nullopt) == RCA_OK);
+    REQUIRE(next_event_of(*client, RCA_EVENT_SESSION_STARTED).has_value());
+    REQUIRE(client->unlock("TEST_ONE") == RCA_OK);
+    REQUIRE(wait_until([&] { return server.count(kUnlocks) >= 1; }));
+    const int attempts_before = server.count(kUnlocks);
+    REQUIRE(client->unlink() == RCA_OK);
+    REQUIRE(wait_until([&] { return server.count(kRevoke) == 1; }));
+    CHECK(wait_until([&] {
+        drain_logs(*client);
+        return logged(captured, "discarded");
+    }));
+    client.reset();
+    CHECK(server.count(kUnlocks) > attempts_before);
+    CHECK_FALSE(fs::exists(folder.queue_file()));
+}
+
+TEST_CASE("a damaged unlock queue is set aside and the client starts empty") {
+    TemporaryFolder folder;
+    FakeServer server;
+    {
+        auto first = make_linked_client(server, folder); // Creates the game's folder.
+    }
+    {
+        std::ofstream out(folder.queue_file(), std::ios::binary);
+        out << "RCAQ 1\n{\"clockOffset\":0}\n0000\n";
+    }
+    Captured captured;
+    auto client = make_linked_client(server, folder, &captured);
+    REQUIRE(wait_until([&] {
+        drain_logs(*client);
+        return logged(captured, "damaged");
+    }));
+    client.reset();
+    CHECK(fs::exists(folder.queue_file().parent_path() / "unlock_queue.corrupt"));
+    CHECK_FALSE(fs::exists(folder.queue_file()));
+    CHECK(server.requests().empty());
+}
+
+TEST_CASE("a second copy of the game keeps its unlocks in memory") {
+    TemporaryFolder folder;
+    FakeServer server;
+    auto first = make_linked_client(server, folder);
+    REQUIRE(wait_until(
+        [&] { return fs::exists(folder.queue_file().parent_path() / "unlock_queue.lock"); }));
+    Captured captured;
+    auto second = make_linked_client(server, folder, &captured);
+    REQUIRE(wait_until([&] {
+        drain_logs(*second);
+        return logged(captured, "another copy of the game");
+    }));
+}
+
+TEST_CASE("an offline session dated ahead of the server's clock is moved back to end now") {
+    TemporaryFolder folder;
+    FakeServer server;
+    {
+        auto first = make_linked_client(server, folder); // Creates the game's folder.
+    }
+    const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
+    rca::journal::OfflineSession ahead;
+    ahead.session_id = "0193f2b7-1d3e-7a4c-8b6f-0e9d2c1a5b48";
+    ahead.token = "rca_pt_session-token";
+    ahead.game_version = "1.0-test";
+    ahead.build_hash = std::string(64, 'a');
+    ahead.started_at = now + 86400;
+    ahead.ended_at = now + 86400 + 600;
+    ahead.unlocks.push_back({"TEST_ONE", rca::protocol::format_rfc3339(now + 86400 + 300)});
+    rca::journal::Contents contents;
+    contents.offline.push_back(ahead);
+    {
+        std::ofstream out(folder.queue_file(), std::ios::binary);
+        out << rca::journal::write(contents);
+    }
+    server.on(kOffline, {kOfflineOk});
+    auto client = make_linked_client(server, folder);
+    REQUIRE(next_event_of(*client, RCA_EVENT_UNLOCK_RESULT).has_value());
+    const std::string body = requests_to(server, kOffline).at(0).body;
+    const auto time_of = [&](const std::string& field) {
+        const std::size_t at = body.find("\"" + field + "\":\"") + field.size() + 4;
+        return rca::protocol::parse_rfc3339(body.substr(at, 20)).value_or(0);
+    };
+    const std::int64_t after = static_cast<std::int64_t>(std::time(nullptr));
+    CHECK(time_of("endedAt") <= after);
+    CHECK(time_of("endedAt") - time_of("startedAt") == 600);
+    CHECK(time_of("endedAt") - time_of("earnedAt") == 300);
 }

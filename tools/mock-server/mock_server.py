@@ -18,9 +18,12 @@ Device links are approved by themselves after a couple of polls.
 Test-only endpoints (no signature):
   POST /__mock/echo            Returns the request's method, path, headers, and body as JSON.
   *    /__mock/echo            Same for PATCH and DELETE.
+  GET  /__mock/offline-sessions The offline sessions recorded so far: {"sessions": [{"sessionId",
+                               "unlocks": [apiKeyName, ...]}]}.
   GET  /__mock/sleep?ms=N      Answers after N milliseconds.
   POST /__mock/fail            {"path", "status", "code", "times", "retryAfter"}: the next
-                               `times` requests to `path` fail with that problem.
+                               `times` requests to `path` fail with that problem ("{sessionId}"
+                               in `path` stands for any session).
 """
 
 import argparse
@@ -29,6 +32,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -64,6 +68,14 @@ def now_rfc3339():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def parse_rfc3339(text):
+    try:
+        return datetime.strptime(text or "", "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
 def b64url(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
@@ -74,7 +86,8 @@ class State:
         self.nonces = set()
         self.links = {}      # device code -> {"polls": int, "token": str or None}
         self.tokens = {}     # player token -> username
-        self.sessions = {}   # session id -> {"token", "hardcore", "reasons", "ended"}
+        self.sessions = {}   # session id -> {"token", "hardcore", "reasons", "ended", "startedAt"}
+        self.offline = {}    # offline session id -> {"username", "unlocks", "results"}
         self.unlocks = {}    # (username, apiKeyName) -> {"softcoreAt", "hardcoreAt"}
         self.failures = {}   # path -> list of {"status", "code", "retryAfter"}
 
@@ -151,7 +164,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_problem(404)
 
         with STATE.lock:
-            failures = STATE.failures.get(path)
+            # "{sessionId}" in a failure's path stands for any session.
+            failures = (STATE.failures.get(path) or
+                        STATE.failures.get(re.sub(r"/sessions/[^/]+", "/sessions/{sessionId}", path)))
             if failures:
                 failure = failures.pop(0)
                 return self.send_problem(failure["status"], failure.get("code"),
@@ -271,7 +286,8 @@ class Handler(BaseHTTPRequestHandler):
         session_id = str(uuid.uuid4())
         with STATE.lock:
             STATE.sessions[session_id] = {"token": self.token, "hardcore": not reasons,
-                                          "reasons": reasons, "ended": False}
+                                          "reasons": reasons, "ended": False,
+                                          "startedAt": time.time()}
             unlocks = [{"apiKeyName": name, "softcoreAt": record["softcoreAt"],
                         "hardcoreAt": record["hardcoreAt"]}
                        for (player, name), record in STATE.unlocks.items() if player == username]
@@ -306,6 +322,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def unlock(self, username, session):
         name = self.json.get("apiKeyName")
+        earned_at = parse_rfc3339(self.json.get("earnedAt"))
+        # Dated in the future, or before the platform saw the session start (that part of a
+        # session is sent as an offline session).
+        if (earned_at is None or earned_at > time.time() + TIMESTAMP_TOLERANCE_SECONDS
+                or earned_at < session["startedAt"] - TIMESTAMP_TOLERANCE_SECONDS):
+            return self.send_problem(400)
         if name not in ACHIEVEMENT_NAMES:
             return self.send_problem(404, "unknown_achievement")
         with STATE.lock:
@@ -315,8 +337,15 @@ class Handler(BaseHTTPRequestHandler):
                              "mode": "hardcore" if hardcore else "softcore"})
 
     def offline_session(self, username):
+        session_id = self.json.get("sessionId")
         results = []
         with STATE.lock:
+            recorded = STATE.offline.get(session_id)
+            if recorded is not None or session_id in STATE.sessions:
+                # The same session sent again records nothing new; another's ID is refused.
+                if recorded is None or recorded["username"] != username:
+                    return self.send_problem(400)
+                return self.send_json(200, {"unlocks": recorded["results"]})
             for unlock in self.json.get("unlocks", []):
                 name = unlock.get("apiKeyName")
                 if name not in ACHIEVEMENT_NAMES:
@@ -325,6 +354,9 @@ class Handler(BaseHTTPRequestHandler):
                 results.append({"apiKeyName": name,
                                 "result": self.record_unlock(username, name, False),
                                 "mode": "softcore"})
+            STATE.offline[session_id] = {
+                "username": username, "results": results,
+                "unlocks": [unlock.get("apiKeyName") for unlock in self.json.get("unlocks", [])]}
         self.send_json(200, {"unlocks": results})
 
     # Test controls -------------------------------------------------------------------------
@@ -334,6 +366,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"method": method, "path": self.path,
                                         "headers": dict(self.headers.items()),
                                         "body": self.body.decode("utf-8", "replace")})
+        if path == "/__mock/offline-sessions" and method == "GET":
+            with STATE.lock:
+                sessions = [{"sessionId": session_id, "unlocks": recorded["unlocks"]}
+                            for session_id, recorded in STATE.offline.items()]
+            return self.send_json(200, {"sessions": sessions})
         if path == "/__mock/sleep":
             time.sleep(int(query.get("ms", ["1000"])[0]) / 1000)
             return self.send_json(200, {"slept": True})

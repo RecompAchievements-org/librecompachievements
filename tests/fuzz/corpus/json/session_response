@@ -1,0 +1,12 @@
+{
+  "sessionId": "0193f1a2-7c4e-7b3d-9a51-2e8f6c0d4b17",
+  "serverTime": "2026-11-29T18:00:00Z",
+  "heartbeatInterval": 45,
+  "hardcore": false,
+  "softcoreReasons": ["mod_not_allowed"],
+  "player": { "username": "sample_player" },
+  "sets": [{ "kind": "core", "subsetType": null, "achievements": [
+      { "apiKeyName": "BOSS_ONE", "title": "First Steps", "description": "Defeat the first boss.",
+        "points": 4, "rarityTier": "uncommon" } ] }],
+  "unlocks": [{ "apiKeyName": "BOSS_ONE", "softcoreAt": "2026-11-20T21:14:03Z", "hardcoreAt": null }]
+}

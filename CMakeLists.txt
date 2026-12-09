@@ -7,7 +7,7 @@ project(librecompachievements
     LANGUAGES C CXX)
 
 # Pre-release label of the version being built; empty for a final release.
-set(RCA_VERSION_PRERELEASE "alpha.1")
+set(RCA_VERSION_PRERELEASE "alpha.2")
 if(RCA_VERSION_PRERELEASE)
     set(RCA_VERSION_STRING "${PROJECT_VERSION}-${RCA_VERSION_PRERELEASE}")
 else()
@@ -18,6 +18,7 @@ option(RCA_BUILD_TESTS "Build the librecompachievements tests" ${PROJECT_IS_TOP_
 option(RCA_BUILD_EXAMPLES "Build the librecompachievements examples" ${PROJECT_IS_TOP_LEVEL})
 option(RCA_INSTALL "Generate the librecompachievements install target" ${PROJECT_IS_TOP_LEVEL})
 option(RCA_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(RCA_BUILD_FUZZERS "Build the libFuzzer targets (Clang only; see the fuzz preset)" OFF)
 
 if(PROJECT_IS_TOP_LEVEL)
     set(CMAKE_CXX_EXTENSIONS OFF)
@@ -43,6 +44,7 @@ add_library(rca_core OBJECT
     src/crypto/sha256.cpp
     src/encoding.cpp
     src/json.cpp
+    src/journal.cpp
     src/protocol.cpp
     src/random.cpp
     src/session.cpp
@@ -115,6 +117,11 @@ endif()
 
 if(RCA_BUILD_EXAMPLES)
     add_subdirectory(examples)
+endif()
+
+if(RCA_BUILD_FUZZERS)
+    enable_testing()
+    add_subdirectory(tests/fuzz)
 endif()
 
 if(RCA_INSTALL)

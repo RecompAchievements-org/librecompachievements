@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <utility>
@@ -29,6 +30,21 @@ const std::string* string_field(const json::Value& object, std::string_view name
 std::optional<std::int64_t> integer_field(const json::Value& object, std::string_view name) {
     const json::Value* value = object.find(name);
     return value != nullptr ? value->as_integer() : std::nullopt;
+}
+
+// Times come from this computer's clock: if it was ahead, move the session back to end now.
+journal::OfflineSession ending_by(journal::OfflineSession session, std::int64_t now) {
+    if (session.ended_at <= now) {
+        return session;
+    }
+    const std::int64_t shift = session.ended_at - now;
+    session.started_at -= shift;
+    session.ended_at = now;
+    for (session::Unlock& unlock : session.unlocks) {
+        unlock.earned_at = protocol::format_rfc3339(
+            protocol::parse_rfc3339(unlock.earned_at).value_or(now + shift) - shift);
+    }
+    return session;
 }
 
 } // namespace
@@ -305,6 +321,7 @@ void Client::push_event(Event event) {
 // Worker thread ------------------------------------------------------------------------------
 
 void Client::run() {
+    load_queue();
     std::unique_lock<std::mutex> lock(mutex_);
     for (;;) {
         if (stopping_) {
@@ -319,6 +336,7 @@ void Client::run() {
             commands_.pop_front();
             lock.unlock();
             handle(command);
+            persist();
             lock.lock();
             continue;
         }
@@ -326,6 +344,7 @@ void Client::run() {
         if (due && Clock::now() >= *due) {
             lock.unlock();
             do_due_work();
+            persist();
             lock.lock();
             continue;
         }
@@ -350,38 +369,45 @@ void Client::shut_down(const std::deque<Command>& pending) {
     if (session_) {
         end_session();
     }
-    std::size_t lost = carried_.size();
-    for (const OfflineBatch& batch : offline_batches_) {
-        lost += batch.api_key_names.size();
+    persist();
+    const std::size_t waiting = waiting_unlocks();
+    if (waiting == 0) {
+        return;
     }
-    if (lost > 0) {
-        log(RCA_LOG_WARNING, std::to_string(lost) + " unlock(s) couldn't be sent before the game "
-                                                    "exited and were lost");
+    if (queue_lock_) {
+        log(RCA_LOG_INFO, std::to_string(waiting) +
+                              " unlock(s) are kept on disk and sent the next time the game runs");
+    } else {
+        log(RCA_LOG_WARNING, std::to_string(waiting) + " unlock(s) couldn't be sent before the "
+                                                       "game exited and were lost");
     }
 }
 
 std::optional<Client::Clock::time_point> Client::next_due() const {
     std::optional<Clock::time_point> due;
     const auto consider = [&](Clock::time_point when) {
-        if (!due || when < *due) {
+        if (when != kHeld && (!due || when < *due)) {
             due = when;
         }
     };
     if (link_) {
         consider(link_->next_poll);
     }
-    if (session_) {
-        if (session_->id.empty()) {
+    if (session_ && !session_->refused) {
+        if (!session_->is_accepted()) {
             consider(session_->next_start);
         } else {
             consider(session_->next_heartbeat);
-            if (!session_->outbox.empty()) {
+            if (!session_->accepted.items.empty()) {
                 consider(session_->next_send);
             }
         }
     }
-    if (!offline_batches_.empty()) {
-        consider(offline_batches_.front().next_try);
+    for (const Replay& replay : replays_) {
+        consider(replay.next_send);
+    }
+    for (const OfflineBatch& batch : offline_batches_) {
+        consider(batch.next_try);
     }
     return due;
 }
@@ -392,20 +418,28 @@ void Client::do_due_work() {
         poll_link();
         return;
     }
-    if (!offline_batches_.empty() && now >= offline_batches_.front().next_try) {
-        send_offline_batch();
+    for (OfflineBatch& batch : offline_batches_) {
+        if (batch.next_try != kHeld && now >= batch.next_try) {
+            send_offline_batch(batch);
+            return;
+        }
+    }
+    for (Replay& replay : replays_) {
+        if (replay.next_send != kHeld && now >= replay.next_send) {
+            send_replay(replay);
+            return;
+        }
+    }
+    if (!session_ || session_->refused) {
         return;
     }
-    if (!session_) {
-        return;
-    }
-    if (session_->id.empty()) {
+    if (!session_->is_accepted()) {
         if (now >= session_->next_start) {
             start_session();
         }
         return;
     }
-    if (!session_->outbox.empty() && now >= session_->next_send) {
+    if (!session_->accepted.items.empty() && now >= session_->next_send) {
         send_outbox();
         return;
     }
@@ -426,11 +460,7 @@ void Client::handle(const Command& command) {
         revoke_token(command.text);
         break;
     case CommandType::session_start:
-        session_ = Session{};
-        session_->token = command.text;
-        session_->state = command.state;
-        session_->party_id = command.party_id;
-        start_session();
+        begin_session(command);
         break;
     case CommandType::session_toggle:
     case CommandType::session_mods:
@@ -440,17 +470,21 @@ void Client::handle(const Command& command) {
             } else {
                 session_->state.mods = command.state.mods;
             }
+            session_->before.state = session_->state;
             // Before the platform accepts the session, the start request carries the state.
-            if (!session_->id.empty()) {
-                session_->outbox.push_back({true, {}, session_->state});
+            if (session_->is_accepted()) {
+                session_->accepted.state = session_->state;
+                session_->accepted.items.push_back({true, {}, session_->state});
             }
         }
         break;
     case CommandType::unlock:
-        if (session_) {
-            session_->outbox.push_back({false, command.unlock, {}});
+        if (!session_) {
+            log(RCA_LOG_DEBUG, "an unlock arrived after its session ended and was dropped");
+        } else if (session_->is_accepted()) {
+            session_->accepted.items.push_back({false, command.unlock, {}});
         } else {
-            carried_.push_back(command.unlock);
+            session_->before.unlocks.push_back(command.unlock);
         }
         break;
     case CommandType::presence:
@@ -744,17 +778,23 @@ const std::string& Client::build_hash() {
 }
 
 void Client::sign_out() {
+    std::string token;
     {
         const std::scoped_lock lock(mutex_);
+        token = token_;
         secure_zero(token_.data(), token_.size());
         token_.clear();
     }
     linked_ = false;
-    carry_unlocks();
+    if (session_) {
+        discard_token(session_->token, "its link was revoked");
+    }
+    discard_token(token, "its link was revoked");
     session_.reset();
     if (settings_.data_folder) {
         storage::delete_token(*settings_.data_folder, settings_.game_id);
     }
+    secure_zero(token.data(), token.size());
     log(RCA_LOG_WARNING, "the player's link was revoked: link again to keep earning achievements");
     Event event;
     event.type = RCA_EVENT_SIGNED_OUT;
@@ -762,78 +802,151 @@ void Client::sign_out() {
 }
 
 void Client::session_failed(rca_session_failure reason) {
-    carry_unlocks();
-    session_.reset();
+    if (session_) {
+        hold_accepted();
+        session_->refused = true; // What it earns from now on goes offline when it ends.
+    }
     Event event;
     event.type = RCA_EVENT_SESSION_FAILED;
     event.number = reason;
     push_event(std::move(event));
 }
 
-bool Client::handle_session_problem(const HttpResponse& response, const std::string& code) {
+std::optional<Client::Answer> Client::session_problem(const HttpResponse& response,
+                                                      const std::string& code) {
     if (code == "invalid_token") {
-        sign_out();
-        return true;
+        return Answer::invalid_token;
     }
     if (code == "key_revoked" || response.status == 426) {
         require_update(code);
-        session_failed(RCA_SESSION_FAILURE_UPDATE_REQUIRED);
-        return true;
+        return Answer::update_required;
     }
-    if ((code == "unknown_session" || code == "session_expired") && session_) {
-        // The platform lost the session, or it's too old: its unlocks go offline, and a new one
-        // starts.
-        abandon_to_offline();
-        log(RCA_LOG_INFO, "the platform no longer takes this session: starting a new one");
-        return true;
+    if (code == "unknown_session" || code == "session_expired") {
+        return Answer::gone;
     }
-    return false;
+    if (code == "cannot_collect") {
+        return Answer::cannot_collect;
+    }
+    return std::nullopt;
 }
 
-void Client::carry_unlocks() {
+void Client::handle_live_problem(Answer answer) {
+    switch (answer) {
+    case Answer::invalid_token:
+        sign_out();
+        break;
+    case Answer::update_required:
+        session_failed(RCA_SESSION_FAILURE_UPDATE_REQUIRED);
+        break;
+    case Answer::gone:
+        abandon_to_offline();
+        break;
+    case Answer::cannot_collect:
+        log(RCA_LOG_WARNING, "the player must confirm their email on the website before earning "
+                             "achievements");
+        session_failed(RCA_SESSION_FAILURE_CANNOT_COLLECT);
+        break;
+    case Answer::sent:
+    case Answer::retry:
+        break;
+    }
+}
+
+std::int64_t Client::server_now() const {
+    return static_cast<std::int64_t>(std::time(nullptr)) + clock_offset_seconds_.load();
+}
+
+journal::OfflineSession Client::new_segment(const std::string& token, const session::State& state) {
+    journal::OfflineSession segment;
+    segment.session_id = random_uuid_v4().value_or("");
+    segment.token = token;
+    segment.game_version = settings_.game_version;
+    segment.build_hash = build_hash();
+    segment.state = state;
+    segment.started_at = server_now();
+    return segment;
+}
+
+void Client::begin_session(const Command& command) {
+    if (session_) {
+        end_session(); // A session the platform refused: what it earned goes offline.
+    }
+    Session started;
+    started.token = command.text;
+    started.state = command.state;
+    started.party_id = command.party_id;
+    started.before = new_segment(started.token, started.state);
+    session_ = std::move(started);
+    start_session();
+}
+
+void Client::queue_offline(journal::OfflineSession session, bool held) {
+    if (session.unlocks.empty()) {
+        return;
+    }
+    offline_batches_.push_back({std::move(session), held ? kHeld : Clock::now(), 0});
+    wake_.notify_all();
+}
+
+void Client::close_before(std::int64_t ended_at) {
     if (!session_) {
         return;
     }
-    for (const Session::Outgoing& outgoing : session_->outbox) {
-        if (!outgoing.is_update) {
-            carried_.push_back(outgoing.unlock);
-        }
+    journal::OfflineSession& before = session_->before;
+    before.ended_at = ended_at;
+    for (const session::Unlock& unlock : before.unlocks) {
+        before.ended_at =
+            std::max(before.ended_at, protocol::parse_rfc3339(unlock.earned_at).value_or(0));
     }
-    session_->outbox.clear();
+    // A refused session's unlocks would be refused the same way: they wait for a better moment.
+    queue_offline(std::move(before), session_->refused);
+    before = new_segment(session_->token, session_->state);
 }
 
 void Client::abandon_to_offline() {
     if (!session_) {
         return;
     }
-    std::vector<session::Unlock> unlocks;
-    for (const Session::Outgoing& outgoing : session_->outbox) {
-        if (!outgoing.is_update) {
-            unlocks.push_back(outgoing.unlock);
+    const journal::AcceptedSession& accepted = session_->accepted;
+    journal::OfflineSession batch = new_segment(accepted.token, accepted.state);
+    batch.game_version = accepted.game_version;
+    batch.build_hash = accepted.build_hash;
+    batch.started_at = accepted.started_at;
+    batch.ended_at = server_now();
+    for (const journal::Outgoing& item : accepted.items) {
+        if (!item.is_update) {
+            batch.unlocks.push_back(item.unlock);
         }
     }
-    if (!unlocks.empty()) {
-        OfflineBatch batch;
-        const std::int64_t now =
-            static_cast<std::int64_t>(std::time(nullptr)) + clock_offset_seconds_.load();
-        const std::string started_at =
-            protocol::format_rfc3339(session_->started_at != 0 ? session_->started_at : now);
-        const session::State state = session_->state;
-        const std::string& hash = build_hash();
-        batch.body = session::offline_body(random_uuid_v4().value_or(""), settings_.game_id,
-                                           settings_.game_version, hash, state, started_at,
-                                           protocol::format_rfc3339(now), unlocks);
-        for (const session::Unlock& unlock : unlocks) {
-            batch.api_key_names.push_back(unlock.api_key_name);
-        }
-        batch.token = session_ ? session_->token : std::string();
-        batch.next_try = Clock::now();
-        offline_batches_.push_back(std::move(batch));
+    queue_offline(std::move(batch), false);
+    // A new session starts; what's earned until the platform accepts it is offline again.
+    session_->accepted = {};
+    session_->before = new_segment(session_->token, session_->state);
+    session_->next_start = Clock::now();
+    log(RCA_LOG_INFO, "the platform no longer takes this session: starting a new one");
+}
+
+// What the running session still has to send waits for the next start, or the next session.
+void Client::hold_accepted() {
+    if (session_ && session_->is_accepted() && !session_->accepted.items.empty()) {
+        replays_.push_back({std::move(session_->accepted), kHeld, 0});
     }
     if (session_) {
-        session_->outbox.clear();
-        session_->id.clear();
-        session_->next_start = Clock::now();
+        session_->accepted = {};
+    }
+}
+
+void Client::release_held() {
+    const Clock::time_point now = Clock::now();
+    for (Replay& replay : replays_) {
+        if (replay.next_send == kHeld) {
+            replay.next_send = now;
+        }
+    }
+    for (OfflineBatch& batch : offline_batches_) {
+        if (batch.next_try == kHeld) {
+            batch.next_try = now;
+        }
     }
 }
 
@@ -847,14 +960,11 @@ void Client::retry_session_start(std::optional<std::chrono::seconds> delay) {
 }
 
 void Client::start_session() {
-    if (!session_) {
+    if (!session_ || session_->refused) {
         return;
     }
     const std::string token = session_->token;
     const std::string& hash = build_hash();
-    if (!session_) {
-        return;
-    }
     const std::string body =
         session::start_body(settings_.game_id, settings_.game_version, hash, session_->state,
                             session_->party_id, settings_.locale);
@@ -880,20 +990,22 @@ void Client::start_session() {
             session_failed(RCA_SESSION_FAILURE_ERROR);
             return;
         }
-        session_->id = started->session_id;
+        update_clock_offset(response);
+        // What was earned before this moment, the platform never saw: it goes offline.
+        close_before(server_now());
+        session_->accepted.session_id = started->session_id;
+        session_->accepted.token = token;
+        session_->accepted.game_version = settings_.game_version;
+        session_->accepted.build_hash = hash;
+        session_->accepted.state = session_->state;
+        session_->accepted.started_at = server_now();
         session_->hardcore = started->hardcore;
         session_->softcore_reasons = started->softcore_reasons;
         session_->heartbeat_interval = started->heartbeat_interval;
         session_->next_heartbeat = Clock::now() + scaled(session_->heartbeat_interval);
-        session_->failed_attempts = 0;
-        session_->started_at =
-            static_cast<std::int64_t>(std::time(nullptr)) + clock_offset_seconds_.load();
-        // Unlocks earned before this session (a failed start, a sign-out) go first, in order.
-        for (auto carried = carried_.rbegin(); carried != carried_.rend(); ++carried) {
-            session_->outbox.push_front({false, *carried, {}});
-        }
-        carried_.clear();
         session_->next_send = Clock::now();
+        session_->failed_attempts = 0;
+        release_held(); // The account can earn achievements now: retry what was waiting.
         Event event;
         event.type = RCA_EVENT_SESSION_STARTED;
         event.hardcore = started->hardcore;
@@ -903,10 +1015,12 @@ void Client::start_session() {
         push_event(std::move(event));
         return;
     }
-    if (code != "unknown_session" && handle_session_problem(response, code)) {
-        return;
-    }
-    if (code == "cannot_collect") {
+    const std::optional<Answer> problem = session_problem(response, code);
+    if (problem == Answer::invalid_token) {
+        sign_out();
+    } else if (problem == Answer::update_required) {
+        session_failed(RCA_SESSION_FAILURE_UPDATE_REQUIRED);
+    } else if (code == "cannot_collect") {
         log(RCA_LOG_WARNING, "the player must confirm their email on the website before earning "
                              "achievements");
         session_failed(RCA_SESSION_FAILURE_CANNOT_COLLECT);
@@ -925,7 +1039,7 @@ void Client::send_heartbeat() {
     if (!session_) {
         return;
     }
-    const std::string path = "/sessions/" + session_->id + "/heartbeat";
+    const std::string path = "/sessions/" + session_->accepted.session_id + "/heartbeat";
     const std::string body = session::heartbeat_body(session_->presence);
     const std::string token = session_->token;
     const TransportResult result = send("POST", path, body, &token);
@@ -938,102 +1052,36 @@ void Client::send_heartbeat() {
         return; // A missed heartbeat is retried at the next one.
     }
     const std::string code = protocol::problem_code(result.response);
-    if (!handle_session_problem(result.response, code)) {
+    if (const std::optional<Answer> problem = session_problem(result.response, code)) {
+        handle_live_problem(*problem);
+    } else {
         log(RCA_LOG_WARNING, "the platform refused a heartbeat (HTTP " +
                                  std::to_string(result.response.status) + ")");
     }
 }
 
-void Client::send_outbox() {
-    if (!session_ || session_->outbox.empty()) {
-        return;
-    }
-    const Session::Outgoing outgoing = session_->outbox.front();
-    const std::string token = session_->token;
-    retry_after_.reset();
-    const Delivery delivery = outgoing.is_update ? send_update(outgoing.state, token)
-                                                 : send_unlock(outgoing.unlock, token);
-    if (!session_ || delivery == Delivery::handled) {
-        return;
-    }
-    if (delivery == Delivery::sent) {
-        session_->outbox.pop_front();
-        session_->send_attempts = 0;
-        session_->next_send = Clock::now();
-        return;
-    }
-    ++session_->send_attempts;
-    session_->next_send =
-        Clock::now() + (retry_after_ ? scaled(*retry_after_) : backoff(session_->send_attempts));
-}
-
-Client::Delivery Client::send_unlock(const session::Unlock& unlock, const std::string& token) {
-    if (!session_) {
-        return Delivery::handled;
-    }
-    const std::string path = "/sessions/" + session_->id + "/unlocks";
-    const TransportResult result = send("POST", path, session::unlock_body(unlock), &token);
+Client::Answer Client::deliver(journal::AcceptedSession& session, const journal::Outgoing& item,
+                               bool live) {
+    const std::string token = session.token;
+    const std::string path = "/sessions/" + session.session_id;
+    const TransportResult result =
+        item.is_update ? send("PATCH", path, session::update_body(item.state), &token)
+                       : send("POST", path + "/unlocks", session::unlock_body(item.unlock), &token);
     if (!result.ok()) {
-        return Delivery::retry;
+        return Answer::retry;
     }
     const HttpResponse& response = result.response;
     if (response.status == 429 || response.status >= 500) {
         retry_after_ = protocol::retry_after(response);
-        return Delivery::retry;
+        return Answer::retry;
     }
     const std::string code = protocol::problem_code(response);
-    if (response.status == 200) {
-        const std::optional<session::UnlockResult> parsed =
-            session::parse_unlock_result(response.body);
-        if (!parsed) {
-            log(RCA_LOG_ERROR, "the platform's unlock response was malformed");
-            reject_unlock(unlock.api_key_name, RCA_UNLOCK_REJECTED_ERROR);
-            return Delivery::sent;
-        }
-        report_unlock(*parsed);
-        return Delivery::sent;
-    }
-    if (code == "unknown_achievement") {
-        log(RCA_LOG_WARNING, "the platform doesn't know the achievement " + unlock.api_key_name);
-        reject_unlock(unlock.api_key_name, RCA_UNLOCK_REJECTED_UNKNOWN_ACHIEVEMENT);
-        return Delivery::sent;
-    }
-    if (handle_session_problem(response, code)) {
-        return Delivery::handled;
-    }
-    if (code == "cannot_collect") {
-        session_failed(RCA_SESSION_FAILURE_CANNOT_COLLECT);
-        return Delivery::handled;
-    }
-    log(RCA_LOG_ERROR, "the platform refused the unlock of " + unlock.api_key_name + " (HTTP " +
-                           std::to_string(response.status) + (code.empty() ? "" : ", " + code) +
-                           ")");
-    reject_unlock(unlock.api_key_name, RCA_UNLOCK_REJECTED_ERROR);
-    return Delivery::sent;
-}
-
-Client::Delivery Client::send_update(const session::State& state, const std::string& token) {
-    if (!session_) {
-        return Delivery::handled;
-    }
-    const std::string path = "/sessions/" + session_->id;
-    const TransportResult result = send("PATCH", path, session::update_body(state), &token);
-    if (!session_) {
-        return Delivery::handled;
-    }
-    if (!result.ok()) {
-        return Delivery::retry;
-    }
-    if (result.response.status == 429 || result.response.status >= 500) {
-        retry_after_ = protocol::retry_after(result.response);
-        return Delivery::retry;
-    }
-    const std::string code = protocol::problem_code(result.response);
-    if (result.response.status == 200) {
+    if (response.status == 200 && item.is_update) {
         const std::optional<session::HardcoreStatus> status =
-            session::parse_hardcore(result.response.body);
-        if (status && (status->hardcore != session_->hardcore ||
-                       status->softcore_reasons != session_->softcore_reasons)) {
+            session::parse_hardcore(response.body);
+        if (live && status && session_ &&
+            (status->hardcore != session_->hardcore ||
+             status->softcore_reasons != session_->softcore_reasons)) {
             session_->hardcore = status->hardcore;
             session_->softcore_reasons = status->softcore_reasons;
             Event event;
@@ -1042,54 +1090,187 @@ Client::Delivery Client::send_update(const session::State& state, const std::str
             event.softcore_reasons = status->softcore_reasons;
             push_event(std::move(event));
         }
-        return Delivery::sent;
+        return Answer::sent;
     }
-    if (handle_session_problem(result.response, code)) {
-        return Delivery::handled;
+    if (response.status == 200) {
+        if (const std::optional<session::UnlockResult> parsed =
+                session::parse_unlock_result(response.body)) {
+            report_unlock(*parsed);
+        } else {
+            log(RCA_LOG_ERROR, "the platform's unlock response was malformed");
+            reject_unlock(item.unlock.api_key_name, RCA_UNLOCK_REJECTED_ERROR);
+        }
+        return Answer::sent;
     }
-    log(RCA_LOG_WARNING, "the platform refused a toggle or mod update (HTTP " +
-                             std::to_string(result.response.status) + ")");
-    return Delivery::sent;
+    if (code == "unknown_achievement" && !item.is_update) {
+        log(RCA_LOG_WARNING,
+            "the platform doesn't know the achievement " + item.unlock.api_key_name);
+        reject_unlock(item.unlock.api_key_name, RCA_UNLOCK_REJECTED_UNKNOWN_ACHIEVEMENT);
+        return Answer::sent;
+    }
+    if (const std::optional<Answer> problem = session_problem(response, code)) {
+        return *problem;
+    }
+    if (item.is_update) {
+        log(RCA_LOG_WARNING, "the platform refused a toggle or mod update (HTTP " +
+                                 std::to_string(response.status) + ")");
+    } else {
+        log(RCA_LOG_ERROR, "the platform refused the unlock of " + item.unlock.api_key_name +
+                               " (HTTP " + std::to_string(response.status) +
+                               (code.empty() ? "" : ", " + code) + ")");
+        reject_unlock(item.unlock.api_key_name, RCA_UNLOCK_REJECTED_ERROR);
+    }
+    return Answer::sent;
 }
 
-void Client::send_offline_batch() {
-    OfflineBatch& batch = offline_batches_.front();
-    const std::string token = batch.token;
-    const TransportResult result = send("POST", "/offline-sessions", batch.body, &token);
-    const bool retry =
-        !result.ok() || result.response.status == 429 || result.response.status >= 500;
-    if (retry) {
+void Client::send_outbox() {
+    if (!session_ || session_->accepted.items.empty()) {
+        return;
+    }
+    const journal::Outgoing item = session_->accepted.items.front();
+    retry_after_.reset();
+    const Answer answer = deliver(session_->accepted, item, true);
+    if (!session_) {
+        return;
+    }
+    if (answer == Answer::sent) {
+        session_->accepted.items.pop_front();
+        session_->send_attempts = 0;
+        session_->next_send = Clock::now();
+    } else if (answer == Answer::retry) {
+        ++session_->send_attempts;
+        session_->next_send = Clock::now() + (retry_after_ ? scaled(*retry_after_)
+                                                           : backoff(session_->send_attempts));
+    } else {
+        handle_live_problem(answer);
+    }
+}
+
+void Client::send_replay(Replay& replay) {
+    if (replay.session.items.empty()) {
+        replay.next_send = kHeld;
+        return;
+    }
+    const std::string session_id = replay.session.session_id;
+    const std::string token = replay.session.token;
+    const journal::Outgoing item = replay.session.items.front();
+    retry_after_.reset();
+    const Answer answer = deliver(replay.session, item, false);
+    const auto found = std::find_if(replays_.begin(), replays_.end(), [&](const Replay& entry) {
+        return entry.session.session_id == session_id;
+    });
+    if (found == replays_.end()) {
+        return;
+    }
+    switch (answer) {
+    case Answer::sent:
+        found->session.items.pop_front();
+        found->attempts = 0;
+        found->next_send = Clock::now();
+        if (found->session.items.empty()) {
+            replays_.erase(found);
+        }
+        break;
+    case Answer::retry:
+        ++found->attempts;
+        found->next_send =
+            Clock::now() + (retry_after_ ? scaled(*retry_after_) : backoff(found->attempts));
+        break;
+    case Answer::gone: {
+        // Too late for its session: what's left goes as an offline session (softcore).
+        journal::OfflineSession batch = new_segment(token, found->session.state);
+        batch.game_version = found->session.game_version;
+        batch.build_hash = found->session.build_hash;
+        batch.started_at = found->session.started_at;
+        batch.ended_at = server_now();
+        for (const journal::Outgoing& rest : found->session.items) {
+            if (!rest.is_update) {
+                batch.unlocks.push_back(rest.unlock);
+            }
+        }
+        replays_.erase(found);
+        queue_offline(std::move(batch), false);
+        break;
+    }
+    case Answer::invalid_token:
+        discard_token(token, "its link was revoked");
+        if (token == current_token()) {
+            sign_out();
+        }
+        break;
+    case Answer::cannot_collect:
+    case Answer::update_required:
+        found->next_send = kHeld;
+        break;
+    }
+}
+
+void Client::send_offline_batch(OfflineBatch& batch) {
+    const journal::OfflineSession session = ending_by(batch.session, server_now());
+    const std::string body = session::offline_body(
+        session.session_id, settings_.game_id, session.game_version, session.build_hash,
+        session.state, protocol::format_rfc3339(session.started_at),
+        protocol::format_rfc3339(session.ended_at), session.unlocks);
+    const std::string token = session.token;
+    const TransportResult result = send("POST", "/offline-sessions", body, &token);
+    if (!result.ok() || result.response.status == 429 || result.response.status >= 500) {
         ++batch.attempts;
         const std::optional<std::chrono::seconds> delay =
             result.ok() ? protocol::retry_after(result.response) : std::nullopt;
         batch.next_try = Clock::now() + (delay ? scaled(*delay) : backoff(batch.attempts));
         return;
     }
-    const OfflineBatch done = std::move(batch);
-    offline_batches_.pop_front();
-    if (result.response.status == 200) {
-        if (const std::optional<std::vector<session::UnlockResult>> results =
-                session::parse_offline_results(result.response.body)) {
-            for (const session::UnlockResult& row : *results) {
-                if (row.result == "unknown_achievement") {
-                    reject_unlock(row.api_key_name, RCA_UNLOCK_REJECTED_UNKNOWN_ACHIEVEMENT);
-                } else {
-                    report_unlock(row);
-                }
-            }
-            return;
+    const HttpResponse& response = result.response;
+    const std::string code = protocol::problem_code(response);
+    if (code == "cannot_collect" || code == "set_not_active" || code == "key_revoked" ||
+        response.status == 426) {
+        if (code == "key_revoked" || response.status == 426) {
+            require_update(code);
         }
+        batch.next_try = kHeld; // It may be accepted later: keep it.
+        return;
     }
-    const std::string code = protocol::problem_code(result.response);
+    const std::string session_id = batch.session.session_id;
+    const auto done = std::find_if(
+        offline_batches_.begin(), offline_batches_.end(),
+        [&](const OfflineBatch& entry) { return entry.session.session_id == session_id; });
     if (code == "invalid_token") {
-        sign_out();
+        discard_token(token, "its link was revoked");
+        if (token == current_token()) {
+            sign_out();
+        }
+        return;
+    }
+    if (done == offline_batches_.end()) {
+        return;
+    }
+    const std::vector<session::Unlock> unlocks = done->session.unlocks;
+    offline_batches_.erase(done);
+    if (response.status == 200 && report_offline_results(response.body)) {
+        return;
     }
     log(RCA_LOG_ERROR, "the platform refused unlocks sent as an offline session (HTTP " +
-                           std::to_string(result.response.status) +
-                           (code.empty() ? "" : ", " + code) + ")");
-    for (const std::string& name : done.api_key_names) {
-        reject_unlock(name, RCA_UNLOCK_REJECTED_ERROR);
+                           std::to_string(response.status) + (code.empty() ? "" : ", " + code) +
+                           ")");
+    for (const session::Unlock& unlock : unlocks) {
+        reject_unlock(unlock.api_key_name, RCA_UNLOCK_REJECTED_ERROR);
     }
+}
+
+bool Client::report_offline_results(const std::string& body) {
+    const std::optional<std::vector<session::UnlockResult>> results =
+        session::parse_offline_results(body);
+    if (!results) {
+        return false;
+    }
+    for (const session::UnlockResult& row : *results) {
+        if (row.result == "unknown_achievement") {
+            reject_unlock(row.api_key_name, RCA_UNLOCK_REJECTED_UNKNOWN_ACHIEVEMENT);
+        } else {
+            report_unlock(row);
+        }
+    }
+    return true;
 }
 
 void Client::report_unlock(const session::UnlockResult& result) {
@@ -1119,41 +1300,250 @@ void Client::end_session() {
     if (!session_) {
         return;
     }
-    /** One attempt each for what's still waiting, with the session's own token (after
-     *  rca_unlink() the client has already forgotten it).
-    **/
-    const std::string current = session_->token;
-    if (session_->id.empty()) {
-        carry_unlocks(); // Never accepted: its unlocks wait for the next session.
-    }
-    while (session_ && !session_->id.empty() && !session_->outbox.empty()) {
-        const Session::Outgoing outgoing = session_->outbox.front();
-        session_->outbox.pop_front();
-        const Delivery delivery = outgoing.is_update ? send_update(outgoing.state, current)
-                                                     : send_unlock(outgoing.unlock, current);
-        if (delivery == Delivery::retry && !outgoing.is_update) {
-            carried_.push_back(outgoing.unlock);
+    if (session_->is_accepted()) {
+        /** One attempt each for what's still waiting, with the session's own token (after
+         *  rca_unlink() the client has already forgotten it). The rest is sent later.
+        **/
+        while (session_ && session_->is_accepted() && !session_->accepted.items.empty()) {
+            retry_after_.reset();
+            const Answer answer =
+                deliver(session_->accepted, session_->accepted.items.front(), true);
+            if (!session_) {
+                return;
+            }
+            if (answer == Answer::sent) {
+                session_->accepted.items.pop_front();
+            } else if (answer == Answer::retry) {
+                break;
+            } else {
+                handle_live_problem(answer);
+            }
+        }
+        if (!session_) {
+            return;
+        }
+        if (session_->is_accepted()) {
+            const std::string path = "/sessions/" + session_->accepted.session_id + "/end";
+            const std::string token = session_->token;
+            const TransportResult result = send("POST", path, {}, &token);
+            if (!result.ok() || result.response.status != 204) {
+                log(RCA_LOG_DEBUG, "couldn't confirm the session ended; the platform closes it "
+                                   "after its heartbeats stop");
+            }
+        }
+        if (session_ && session_->is_accepted() && !session_->accepted.items.empty()) {
+            replays_.push_back({std::move(session_->accepted), Clock::now() + backoff(1), 0});
         }
     }
-    if (!session_) {
-        return;
-    }
-    if (!session_->id.empty()) {
-        const std::string path = "/sessions/" + session_->id + "/end";
-        const TransportResult result = send("POST", path, {}, &current);
-        if (!result.ok() || result.response.status != 204) {
-            log(RCA_LOG_DEBUG, "couldn't confirm the session ended; the platform closes it "
-                               "after its heartbeats stop");
-        }
+    if (session_) {
+        close_before(server_now());
     }
     session_.reset();
 }
 
+// Sends what was earned with `token` once more, before that link goes away.
+void Client::flush_token(const std::string& token) {
+    std::vector<std::string> batches;
+    for (const OfflineBatch& batch : offline_batches_) {
+        if (batch.session.token == token) {
+            batches.push_back(batch.session.session_id);
+        }
+    }
+    for (const std::string& id : batches) {
+        const auto found =
+            std::find_if(offline_batches_.begin(), offline_batches_.end(),
+                         [&](const OfflineBatch& batch) { return batch.session.session_id == id; });
+        if (found != offline_batches_.end()) {
+            send_offline_batch(*found);
+        }
+    }
+    std::vector<std::string> sessions;
+    for (const Replay& replay : replays_) {
+        if (replay.session.token == token) {
+            sessions.push_back(replay.session.session_id);
+        }
+    }
+    for (const std::string& id : sessions) {
+        for (;;) {
+            const auto found =
+                std::find_if(replays_.begin(), replays_.end(),
+                             [&](const Replay& replay) { return replay.session.session_id == id; });
+            if (found == replays_.end() || found->next_send == kHeld) {
+                break;
+            }
+            const std::size_t before = found->session.items.size();
+            send_replay(*found);
+            const auto after =
+                std::find_if(replays_.begin(), replays_.end(),
+                             [&](const Replay& replay) { return replay.session.session_id == id; });
+            if (after == replays_.end() || after->session.items.size() == before) {
+                break; // Sent, or no progress (offline, held): stop here.
+            }
+        }
+    }
+}
+
+// Deletes what was earned with `token`: it's never sent with another player's link.
+void Client::discard_token(const std::string& token, const char* why) {
+    if (token.empty()) {
+        return;
+    }
+    std::size_t discarded = 0;
+    const auto count_items = [&](const journal::AcceptedSession& session) {
+        for (const journal::Outgoing& item : session.items) {
+            discarded += item.is_update ? 0 : 1;
+        }
+    };
+    for (auto replay = replays_.begin(); replay != replays_.end();) {
+        if (replay->session.token == token) {
+            count_items(replay->session);
+            replay = replays_.erase(replay);
+        } else {
+            ++replay;
+        }
+    }
+    for (auto batch = offline_batches_.begin(); batch != offline_batches_.end();) {
+        if (batch->session.token == token) {
+            discarded += batch->session.unlocks.size();
+            batch = offline_batches_.erase(batch);
+        } else {
+            ++batch;
+        }
+    }
+    if (session_ && session_->token == token) {
+        count_items(session_->accepted);
+        discarded += session_->before.unlocks.size();
+        session_->accepted.items.clear();
+        session_->before.unlocks.clear();
+    }
+    if (discarded > 0) {
+        log(RCA_LOG_WARNING,
+            std::to_string(discarded) + " unlock(s) not sent yet were discarded: " + why);
+    }
+}
+
 void Client::revoke_token(const std::string& token) {
+    flush_token(token);
+    discard_token(token, "the player unlinked the game");
     const TransportResult result = send("DELETE", "/token", {}, &token);
     if (!result.ok() || (result.response.status != 204 && result.response.status != 401)) {
         log(RCA_LOG_DEBUG, "couldn't confirm the token was revoked; it was forgotten locally");
     }
 }
 
+// The unlock queue on disk -------------------------------------------------------------------
+
+void Client::load_queue() {
+    if (!settings_.data_folder) {
+        return;
+    }
+    const std::string& folder = *settings_.data_folder;
+    queue_lock_ = storage::FileLock::acquire(folder, settings_.game_id, journal::kLockFileName);
+    if (!queue_lock_) {
+        log(RCA_LOG_WARNING, "another copy of the game is using the unlock queue: this copy keeps "
+                             "its unlocks in memory until it exits");
+        return;
+    }
+    const std::string file_name(journal::kFileName);
+    storage::remove_file(folder, settings_.game_id,
+                         file_name + ".tmp"); // From an interrupted write.
+    const std::optional<std::string> text =
+        storage::read_file(folder, settings_.game_id, journal::kFileName);
+    if (!text) {
+        return;
+    }
+    std::optional<journal::Contents> contents = journal::read(*text);
+    if (!contents) {
+        storage::rename_file(folder, settings_.game_id, journal::kFileName,
+                             journal::kCorruptFileName);
+        log(RCA_LOG_WARNING, "the unlock queue on disk was damaged and was set aside; unlocks it "
+                             "held can't be sent");
+        return;
+    }
+    persisted_ = *text;
+    persisted_offset_ = contents->clock_offset;
+    clock_offset_seconds_ = contents->clock_offset;
+    const Clock::time_point now = Clock::now();
+    for (journal::AcceptedSession& session : contents->accepted) {
+        replays_.push_back({std::move(session), now, 0});
+    }
+    for (journal::OfflineSession& session : contents->offline) {
+        if (session.ended_at == 0) {
+            // The game stopped before the platform accepted this session: it ends at its last unlock.
+            session.ended_at = session.started_at;
+            for (const session::Unlock& unlock : session.unlocks) {
+                session.ended_at = std::max(session.ended_at,
+                                            protocol::parse_rfc3339(unlock.earned_at).value_or(0));
+            }
+        }
+        offline_batches_.push_back({std::move(session), now, 0});
+    }
+    const std::size_t waiting = waiting_unlocks();
+    if (waiting > 0) {
+        log(RCA_LOG_INFO, std::to_string(waiting) + " unlock(s) from an earlier run will be sent");
+    }
+}
+
+void Client::persist() {
+    if (!queue_lock_ || !settings_.data_folder) {
+        return;
+    }
+    journal::Contents contents;
+    for (const Replay& replay : replays_) {
+        contents.accepted.push_back(replay.session);
+    }
+    for (const OfflineBatch& batch : offline_batches_) {
+        contents.offline.push_back(batch.session);
+    }
+    if (session_) {
+        if (session_->is_accepted() && !session_->accepted.items.empty()) {
+            contents.accepted.push_back(session_->accepted);
+        }
+        if (!session_->before.unlocks.empty()) {
+            contents.offline.push_back(session_->before); // ended_at 0: still open.
+        }
+    }
+    const std::string& folder = *settings_.data_folder;
+    if (contents.empty()) {
+        if (!persisted_.empty()) {
+            storage::remove_file(folder, settings_.game_id, journal::kFileName);
+            persisted_.clear();
+        }
+        return;
+    }
+    // The clock offset alone changes with every answer: rewrite the file only when it moved far.
+    const std::int64_t offset = clock_offset_seconds_.load();
+    contents.clock_offset = persisted_offset_;
+    if (journal::write(contents) == persisted_ && std::abs(offset - persisted_offset_) < 60) {
+        return;
+    }
+    contents.clock_offset = offset;
+    std::string text = journal::write(contents);
+    if (!storage::write_file_atomically(folder, settings_.game_id, journal::kFileName, text)) {
+        log(RCA_LOG_WARNING, "couldn't write the unlock queue to disk");
+        return;
+    }
+    persisted_ = std::move(text);
+    persisted_offset_ = offset;
+}
+
+std::size_t Client::waiting_unlocks() const {
+    std::size_t count = 0;
+    const auto count_items = [&](const journal::AcceptedSession& session) {
+        for (const journal::Outgoing& item : session.items) {
+            count += item.is_update ? 0 : 1;
+        }
+    };
+    for (const Replay& replay : replays_) {
+        count_items(replay.session);
+    }
+    for (const OfflineBatch& batch : offline_batches_) {
+        count += batch.session.unlocks.size();
+    }
+    if (session_) {
+        count_items(session_->accepted);
+        count += session_->before.unlocks.size();
+    }
+    return count;
+}
 } // namespace rca

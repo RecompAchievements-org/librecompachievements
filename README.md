@@ -4,9 +4,9 @@ C/C++ client SDK for [RecompAchievements](https://recompachievements.org/): achi
 for native static recompilations.
 
 > 🚧 **Status: alpha, heading to Alpha v1.0.** Linking a player's account, sessions (achievements,
-> hardcore status, presence, co-op parties), and unlocks work against the protocol. Unlocks wait
-> in memory for now, so unsent ones are lost when the game exits; keeping them on disk, and fully
-> offline play, come next. The API may change during the alpha.
+> hardcore status, presence, co-op parties), and unlocks work against the live platform API
+> (`https://api.recompachievements.org`, the default). Unsent unlocks are kept on disk and synced
+> when the game runs again, so offline play works too. The API may change during the alpha.
 
 The SDK is written in C++17 and exposes a plain C API (`include/rca/rca.h`), so any C or C++
 recomp can use it. It builds on Windows, Linux (including the Steam Deck), and macOS. It talks to
@@ -33,6 +33,7 @@ On Windows, use the `msvc` preset (Visual Studio) for all three commands.
 | `ci` | Debug build with warnings as errors, as CI runs it |
 | `asan`, `tsan` | AddressSanitizer + UndefinedBehaviorSanitizer, and ThreadSanitizer (GCC or Clang) |
 | `tidy` | Builds the library with `clang-tidy` checks as errors (`clang-tidy` on `PATH`) |
+| `fuzz` | libFuzzer targets with ASan + UBSan (Clang on Linux; Apple Clang lacks libFuzzer) |
 | `msvc` | Visual Studio on Windows |
 
 Add `-DBUILD_SHARED_LIBS=ON` to the configure step for a shared library instead of a static one.
@@ -41,6 +42,17 @@ Format C and C++ files with `clang-format` 23 (`.clang-format`) before opening a
 The tests include networking tests against a mock of the platform's API
 ([`tools/mock-server/mock_server.py`](tools/mock-server/mock_server.py), Python 3.8+ standard
 library only); CMake skips them when Python isn't found.
+
+The two readers of outside input, the JSON reader (network responses) and the unlock queue reader
+(a file on the player's disk), have libFuzzer targets in [`tests/fuzz/`](tests/fuzz/). CTest runs
+each over its seed corpus; to fuzz one for a while:
+
+```bash
+cmake --preset fuzz && cmake --build --preset fuzz && ctest --preset fuzz
+mkdir -p build/fuzz/corpus
+./build/fuzz/tests/fuzz/rca_fuzz_json -max_total_time=300 -dict=tests/fuzz/json.dict \
+    build/fuzz/corpus tests/fuzz/corpus/json   # or rca_fuzz_journal with corpus/journal
+```
 
 ### The example
 
@@ -66,6 +78,23 @@ target_link_libraries(my_recomp PRIVATE rca::rca)
 
 Or install it (`cmake --install build/release --prefix <dir>`) and use
 `find_package(librecompachievements 1 REQUIRED)` with the same `rca::rca` target.
+
+### Your game on the platform
+
+A recomp's developers manage its game in the developer portal,
+[recompachievements.org/dev](https://recompachievements.org/dev). Developers are invited: write to
+[contact@recompachievements.org](mailto:contact@recompachievements.org) to be added to your game.
+In the portal:
+
+- **Game ID:** shown in the Game Keys section; the game passes it as `rca_config.game_id`. It
+  never changes and isn't secret.
+- **Game key:** issued in the Game Keys section and shown once; it goes only into release builds
+  (see [Shipping a release build](#shipping-a-release-build)).
+- **Achievement set:** written as a draft and sent for review; unlocks count only once a moderator
+  publishes it.
+- **Verified builds, toggles, and mods:** register each official build's SHA-256, classify every
+  option the game reports as an assist or allowed (an option that's on but not classified counts
+  as an assist), and list the mods allowed in hardcore.
 
 ### Prebuilt releases
 
@@ -184,6 +213,8 @@ rca_session_end(client);
 ```
 
 - While the platform can't be reached, the session keeps trying to start; the game plays on.
+  Unlocks earned before the platform accepts the session sync as an offline session (softcore),
+  so a game started without a connection still records them.
 - **Co-op:** the host calls `rca_party_id_generate()` and shares the ID through the game's own
   networking; every player passes it in `rca_session_options.party_id`. Each player still has
   their own session and unlocks.
@@ -203,18 +234,24 @@ case RCA_EVENT_UNLOCK_REJECTED: /* data.unlock_rejected: e.g. a name the platfor
     break;
 ```
 
-- Unlocks work from `rca_session_start()` on; earned before the platform accepts the session, they
-  wait for it. They're sent in the order they happened, together with toggle and mod changes, so
-  each one is judged against the state it was earned in, with the time it was earned.
-- While the platform can't be reached, they wait and are retried. A session that failed to start
-  (for example, the player hasn't confirmed their email) or a revoked link keeps them for the next
-  session; a session the platform considers expired sends them as an offline session (softcore).
+- Unlocks work from `rca_session_start()` on. Those earned before the platform accepts the session
+  are sent as an offline session (softcore); those earned after it go to the session, in the order
+  they happened, together with toggle and mod changes, so each one is judged against the state it
+  was earned in, with the time it was earned.
+- While the platform can't be reached, they wait and are retried. Unsent unlocks are kept on disk
+  in the data folder (`rca_config.data_dir`), so they survive the game exiting or crashing, and are
+  sent at the next run: those of a session the platform accepted can still count as hardcore; a
+  session the platform considers expired sends them as an offline session (softcore). A session
+  that failed to start (for example, the player hasn't confirmed their email) keeps them until the
+  player can earn achievements.
+- Unlocks belong to the account they were earned with: when the link is revoked, or after
+  `rca_unlink()` has tried once to send them, any still waiting are deleted (the log says how many).
+- Only one copy of the game uses the queue on disk at a time; a second copy running at once keeps
+  its unlocks in memory (the log says so).
 - Nothing is sent when nothing can change (the player already has it in hardcore, or in softcore
   while the session is softcore): the result arrives at once.
 - `rca_unlink()`, `rca_session_end()`, and `rca_client_destroy()` send what's waiting first, with
-  the token the session started with.
-- **Alpha limitation:** waiting unlocks live in memory. Any not sent before the game exits are lost
-  (the log says how many); a later version keeps them on disk.
+  the token the session started with; what can't be sent in time stays on disk.
 
 ### Shipping a release build
 
@@ -242,11 +279,13 @@ built on GitHub Actions:
    An empty key makes `rca_client_create()` fail, and the game plays on without achievements, so
    builds from a plain checkout never need a key.
 
-4. For development, use the separate development key the platform gives you, or the mock server
-   with the protocol's example key, never the release key.
+4. For development, never use the release key. The platform only records real unlocks, so test
+   against the mock server with the protocol's example key, or against a local copy of the
+   platform ([recompachievements-web](https://github.com/RecompAchievements-org/recompachievements-web))
+   with a key it issues, and point `rca_config.api_base_url` at it.
 
 The SDK identifies each release by the SHA-256 of its executable: register the hashes of your
-official builds on the platform so they count as verified (and can earn hardcore unlocks).
+official builds in the developer portal so they count as verified (and can earn hardcore unlocks).
 
 ### Networking
 
@@ -272,7 +311,8 @@ librecompachievements/
 ├── include/rca/        # Public C API (the only binary interface)
 ├── src/                # Implementation (C++17)
 ├── cmake/              # Build helpers, version header, and package config templates
-├── tests/              # Unit tests (doctest), a C header test, and an install test (tests/package)
+├── tests/              # Unit tests (doctest), a C header test, an install test (tests/package),
+│                       #   and libFuzzer targets with their seed corpus (tests/fuzz)
 ├── examples/           # The console example game (examples/console)
 ├── third_party/        # Vendored libraries, listed with versions and licenses in its README
 ├── tools/mock-server/  # Mock of the platform's SDK API, for tests and local development

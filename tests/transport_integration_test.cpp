@@ -197,3 +197,107 @@ TEST_CASE("the C API links a game and runs a session through the mock server") {
     std::error_code error;
     std::filesystem::remove_all(folder, error);
 }
+
+// The unlock queue, end to end ---------------------------------------------------------------
+
+namespace {
+
+// A client for `data_dir`, talking to `url`.
+rca_client* create_client(const std::string& url, const std::string& data_dir) {
+    rca_config config;
+    rca_config_init(&config);
+    config.game_id = kGameId;
+    config.game_key = kGameKey;
+    config.game_version = "integration";
+    config.api_base_url = url.c_str();
+    config.data_dir = data_dir.c_str();
+    rca_client* client = nullptr;
+    REQUIRE(rca_client_create(&config, &client) == RCA_OK);
+    return client;
+}
+
+// The next event of `type`, or a failed test after `seconds`.
+rca_event wait_for_event(rca_client* client, rca_event_type type, int seconds = 15) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    while (std::chrono::steady_clock::now() < until) {
+        rca_event next{};
+        while (rca_poll(client, &next) != 0) {
+            if (next.type == type) {
+                return next;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    FAIL("no event of the expected type");
+    return rca_event{};
+}
+
+// A data folder with a player linked through the mock server.
+std::string linked_folder() {
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() /
+                                         ("rca-integration-" + rca::random_uuid_v4().value());
+    rca_client* client = create_client(server_url(), folder.u8string());
+    REQUIRE(rca_link_begin(client, "CI") == RCA_OK);
+    wait_for_event(client, RCA_EVENT_LINKED);
+    rca_client_destroy(client);
+    return folder.u8string();
+}
+
+std::string mock_get(const std::string& path) {
+    const auto transport = rca::make_builtin_transport();
+    rca::HttpRequest request;
+    request.method = "GET";
+    request.url = server_url() + path;
+    const rca::TransportResult result = transport->send(request);
+    REQUIRE(result.ok());
+    return result.response.body;
+}
+
+} // namespace
+
+TEST_CASE("an unlock earned with the platform unreachable syncs softcore at the next run") {
+    const std::string folder = linked_folder();
+    {
+        // The discard port: nothing listens there, as when the computer is offline.
+        rca_client* offline = create_client("http://127.0.0.1:9", folder);
+        rca_session_options options;
+        rca_session_options_init(&options);
+        REQUIRE(rca_session_start(offline, &options) == RCA_OK);
+        REQUIRE(rca_unlock(offline, "TEST_GUARDIAN") == RCA_OK);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        rca_client_destroy(offline);
+    }
+    rca_client* online = create_client(server_url(), folder);
+    const rca_event result = wait_for_event(online, RCA_EVENT_UNLOCK_RESULT);
+    CHECK(std::string(result.data.unlock_result.api_key_name) == "TEST_GUARDIAN");
+    CHECK(result.data.unlock_result.state == RCA_UNLOCK_SOFTCORE);
+    rca_client_destroy(online);
+    CHECK(contains(mock_get("/__mock/offline-sessions"), "TEST_GUARDIAN"));
+    std::error_code error;
+    std::filesystem::remove_all(std::filesystem::u8path(folder), error);
+}
+
+TEST_CASE("an unlock sent through an outage in an online session arrives hardcore") {
+    const std::string folder = linked_folder();
+    rca_client* client = create_client(server_url(), folder);
+    rca_session_options options;
+    rca_session_options_init(&options);
+    REQUIRE(rca_session_start(client, &options) == RCA_OK);
+    wait_for_event(client, RCA_EVENT_SESSION_STARTED);
+
+    // The platform is down for the next few unlock requests.
+    const auto transport = rca::make_builtin_transport();
+    rca::HttpRequest fail;
+    fail.method = "POST";
+    fail.url = server_url() + "/__mock/fail";
+    fail.body = R"({"path":"/api/sdk/v1/sessions/{sessionId}/unlocks","status":503,"times":3})";
+    REQUIRE(transport->send(fail).ok());
+
+    REQUIRE(rca_unlock(client, "TEST_ENDING") == RCA_OK);
+    const rca_event result = wait_for_event(client, RCA_EVENT_UNLOCK_RESULT, 60);
+    CHECK(std::string(result.data.unlock_result.api_key_name) == "TEST_ENDING");
+    CHECK(result.data.unlock_result.state == RCA_UNLOCK_HARDCORE);
+    rca_client_destroy(client);
+    std::error_code error;
+    std::filesystem::remove_all(std::filesystem::u8path(folder), error);
+}

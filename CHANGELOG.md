@@ -8,6 +8,37 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
 
 ## [Unreleased]
 
+## [1.0.0-alpha.2] - 2026-12-09
+
+Offline play and resilience: unlocks now survive the game exiting or crashing, and a game started
+without a connection plays a fully offline session that syncs later as softcore. Both
+limitations of alpha.1 are gone.
+
+### Added
+
+- Unsent unlocks are kept on disk in the data folder (`unlock_queue`, written atomically and
+  checked on load) and sent when the game runs again, so they survive the game exiting or
+  crashing. Unlocks of a session the platform accepted are replayed to it and can stay hardcore.
+  A damaged queue file is set aside as `unlock_queue.corrupt`; a second copy of the game running
+  at once keeps its unlocks in memory.
+- Fully offline play: unlocks earned before the platform accepts the session (a game started
+  without a connection, a slow start, a refused start) sync later as an offline session
+  (softcore). Offline sessions are resent with the same ID, so a retry never counts twice, and
+  are moved back in time if the computer's clock ran ahead of the platform's.
+- Fuzzing: libFuzzer targets for the JSON reader and the unlock queue reader (`tests/fuzz`, the
+  `RCA_BUILD_FUZZERS` option and the `fuzz` preset), run over their seed corpus and fuzzed for a
+  fixed time on every pull request.
+
+### Changed
+
+- Unlocks belong to the account they were earned with: a revoked link deletes the ones still
+  waiting, and `rca_unlink()` tries once to send them and deletes the rest. Both are logged with
+  the count. Earlier, they were kept for whichever account linked next.
+- Unlocks earned before the platform accepted the session go to an offline session instead of
+  the online one, as the protocol now requires.
+- The README explains where a game's ID, key, set, and verified builds come from (the platform's
+  developer portal), and how to test without the release key, now that the platform API is live.
+
 ## [1.0.0-alpha.1] - 2026-12-01
 
 The first alpha, for testing against the platform's SDK protocol. Known limitations: unlocks
@@ -48,5 +79,6 @@ started without a connection can't play a fully offline session yet. Both come w
 - CI on Linux (GCC and Clang), the Steam Runtime, macOS, and Windows, with sanitizers, clang-tidy,
   and clang-format checks.
 
-[Unreleased]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.1...HEAD
+[Unreleased]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.2...HEAD
+[1.0.0-alpha.2]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.1...v1.0.0-alpha.2
 [1.0.0-alpha.1]: https://github.com/RecompAchievements-org/librecompachievements/releases/tag/v1.0.0-alpha.1
