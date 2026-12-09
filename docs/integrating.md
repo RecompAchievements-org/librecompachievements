@@ -401,5 +401,7 @@ token, so they're safe to share in bug reports.
 | `RCA_EVENT_UPDATE_REQUIRED` | The game key in this build was replaced, or this SDK version is too old: ship an update |
 
 Questions and ideas: [Discussions](https://github.com/RecompAchievements-org/librecompachievements/discussions).
+How your integration went, good or bad:
+[integration feedback](https://github.com/RecompAchievements-org/librecompachievements/issues/new?template=integration-feedback.yml).
 Bugs in the SDK: [issues](https://github.com/RecompAchievements-org/librecompachievements/issues).
 Security problems: see [SECURITY.md](https://github.com/RecompAchievements-org/librecompachievements/blob/main/SECURITY.md).

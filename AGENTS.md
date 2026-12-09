@@ -69,6 +69,7 @@ online session can stay hardcore; unlocks from a session played fully offline sy
 | `third_party/` | Vendored libraries, each listed with version and license in `third_party/README.md` |
 | `tools/mock-server/` | `mock_server.py`: the platform's SDK API in memory (Python 3.8+ standard library only), with signature checks and test-only `/__mock/*` controls. CTest runs the integration tests through `--run` |
 | `CMakePresets.json` | `debug`, `release`, `ci`, `asan`, `tsan`, `fuzz` (Clang on Linux), `tidy`, `msvc` |
+| `.github/ISSUE_TEMPLATE/` | `integration-feedback.yml`, the issue form for recomp developers reporting how an integration went (it reminds them never to paste keys or tokens), and `config.yml`, which sends questions to Discussions and vulnerabilities to private reports |
 | `.github/workflows/ci.yml` | CI on PRs into `develop`/`main`, summarized by the `CI result` check; its `docs` job builds the API reference and fails on any Doxygen warning, and its `abi` job compares the shared library's public ABI with the newest `v*` release tag (`abidiff`, from the CI-only abigail-tools) and reports changes in the job summary |
 | `.github/workflows/release.yml` | On a published GitHub release: checks the tag against the SDK version, builds and tests the shared library on Windows, Linux (Steam Runtime), and macOS (universal), attaches the packages, the API reference (`librecompachievements-<version>-docs.zip`), and `SHA256SUMS.txt`, and signs build provenance (`actions/attest`). Run by hand, it's a dry run that attaches nothing |
 
