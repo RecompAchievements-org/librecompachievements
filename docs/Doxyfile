@@ -1,0 +1,42 @@
+# Doxygen settings for the SDK's API reference. Only settings that differ from Doxygen's defaults.
+# Run from the repository root: RCA_VERSION=1.0.0 doxygen docs/Doxyfile
+# The HTML goes to build/docs/html. Any warning fails the run, so every public declaration must be
+# documented.
+
+PROJECT_NAME           = librecompachievements
+PROJECT_NUMBER         = $(RCA_VERSION)
+PROJECT_BRIEF          = "C SDK of RecompAchievements"
+OUTPUT_DIRECTORY       = build/docs
+
+INPUT                  = docs/reference.md \
+                         docs/integrating.md \
+                         include/rca/rca.h \
+                         include/rca/transport.h
+USE_MDFILE_AS_MAINPAGE = docs/reference.md
+EXAMPLE_PATH           = examples
+STRIP_FROM_PATH        = include
+STRIP_FROM_INC_PATH    = include
+FULL_PATH_NAMES        = YES
+
+OPTIMIZE_OUTPUT_FOR_C  = YES
+TYPEDEF_HIDES_STRUCT   = YES
+MARKDOWN_ID_STYLE      = GITHUB
+ENABLE_PREPROCESSING   = YES
+MACRO_EXPANSION        = YES
+EXPAND_ONLY_PREDEF     = YES
+PREDEFINED             = RCA_API=
+SEARCH_INCLUDES        = NO
+HAVE_DOT               = NO
+
+QUIET                  = YES
+WARN_IF_UNDOCUMENTED   = YES
+WARN_IF_DOC_ERROR      = YES
+WARN_IF_INCOMPLETE_DOC = YES
+WARN_NO_PARAMDOC       = YES
+WARN_AS_ERROR          = FAIL_ON_WARNINGS
+
+GENERATE_HTML          = YES
+GENERATE_TREEVIEW      = YES
+GENERATE_LATEX         = NO
+SEARCHENGINE           = YES
+TIMESTAMP              = NO

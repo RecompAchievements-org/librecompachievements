@@ -5,11 +5,13 @@
 # on the compiler and runtime, so games that want them build the SDK from source.
 #
 # - Publishing a release (Releases > Draft a new release) runs everything: the version check, the
-#   three packages (each built and tested on its platform), SHA256SUMS.txt, and signed build
-#   provenance for every file, which anyone can verify with
+#   three packages (each built and tested on its platform), the API reference (docs zip),
+#   SHA256SUMS.txt, and signed build provenance for every file, which anyone can verify with
 #   `gh attestation verify <file> --repo RecompAchievements-org/librecompachievements`.
 # - Running it by hand (Actions > Release > Run workflow) builds and tests the packages without
 #   attaching them anywhere: a dry run of the release.
+#
+# Doxygen, which builds the reference, is a build tool only: nothing from it ships in a package.
 #
 # Actions and the Steam Runtime image are pinned like in ci.yml: full commit SHAs with the version
 # in a comment, the image by digest. Uploads use the `gh` CLI already on the runners, so no
@@ -176,10 +178,44 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: gh release upload "$TAG" "$PACKAGE.tar.gz" --clobber
 
+  docs:
+    name: API reference
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # Upload to the release.
+    env:
+      PACKAGE: librecompachievements-${{ needs.version.outputs.version }}-docs
+      RCA_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Doxygen
+        run: sudo apt-get update && sudo apt-get install -y doxygen
+
+      - name: Build the reference
+        run: doxygen docs/Doxyfile
+
+      - name: Package
+        run: |
+          mkdir -p "stage/$PACKAGE"
+          cp -R build/docs/html "stage/$PACKAGE/"
+          (cd stage && zip -qr "../$PACKAGE.zip" "$PACKAGE")
+          unzip -l "$PACKAGE.zip" | tail -n 1
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" "$PACKAGE.zip" --clobber
+
   publish:
     name: Checksums and provenance
     if: github.event_name == 'release'
-    needs: [version, windows, linux, macos]
+    needs: [version, windows, linux, macos, docs]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

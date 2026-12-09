@@ -54,6 +54,19 @@ mkdir -p build/fuzz/corpus
     build/fuzz/corpus tests/fuzz/corpus/json   # or rca_fuzz_journal with corpus/journal
 ```
 
+### The API reference
+
+The public headers are documented in Doxygen form, and the HTML reference (the headers, the
+[integration guide](docs/integrating.md), and the example) is built with
+[Doxygen](https://www.doxygen.nl/) 1.9.8 or newer from the repository root:
+
+```bash
+RCA_VERSION=dev doxygen docs/Doxyfile   # writes build/docs/html/index.html
+```
+
+Any warning fails the run, so every public declaration needs its documentation. CI builds it on
+each pull request, and every release attaches it as `librecompachievements-<version>-docs.zip`.
+
 ### The example
 
 [`examples/console/main.c`](examples/console/main.c) is a small console "game" in C that does
@@ -108,8 +121,9 @@ while (rca_poll(client, &event)) { /* Linked, session started, unlock results...
 rca_client_destroy(client);           /* At exit */
 ```
 
-The API is documented in [`include/rca/rca.h`](include/rca/rca.h), and
-[`examples/console/main.c`](examples/console/main.c) uses all of it.
+The API is documented in [`include/rca/rca.h`](include/rca/rca.h) (browsable in the API
+reference zip attached to each release), and [`examples/console/main.c`](examples/console/main.c)
+uses all of it.
 
 ## Repository structure
 
@@ -120,7 +134,7 @@ librecompachievements/
 ├── cmake/              # Build helpers, version header, and package config templates
 ├── tests/              # Unit tests (doctest), a C header test, an install test (tests/package),
 │                       #   and libFuzzer targets with their seed corpus (tests/fuzz)
-├── docs/               # Guides for recomp developers (docs/integrating.md)
+├── docs/               # The integration guide, and the API reference's Doxyfile and front page
 ├── examples/           # The console example game (examples/console)
 ├── third_party/        # Vendored libraries, listed with versions and licenses in its README
 ├── tools/mock-server/  # Mock of the platform's SDK API, for tests and local development
