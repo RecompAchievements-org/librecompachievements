@@ -141,6 +141,49 @@ jobs:
       - name: Build with clang-tidy
         run: cmake --build --preset tidy
 
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [json, journal]
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Configure
+        run: cmake --preset fuzz
+
+      - name: Build
+        run: cmake --build --preset fuzz --target rca_fuzz_${{ matrix.target }}
+
+      - name: Run the seed corpus
+        run: ctest --preset fuzz -R "rca_fuzz_${{ matrix.target }}_"
+
+      # New inputs go to a scratch folder; the seed corpus in the repository stays unchanged.
+      - name: Fuzz
+        run: |
+          mkdir -p "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/crashes"
+          ./build/fuzz/tests/fuzz/rca_fuzz_${{ matrix.target }} -max_total_time=180 \
+            -dict=tests/fuzz/json.dict -artifact_prefix="$RUNNER_TEMP/crashes/" \
+            "$RUNNER_TEMP/corpus" tests/fuzz/corpus/${{ matrix.target }}
+
+      # The failing input, to reproduce locally: base64 -d > input && rca_fuzz_<target> input
+      - name: Print the failing input
+        if: failure()
+        run: |
+          for file in "$RUNNER_TEMP"/crashes/*; do
+            [ -f "$file" ] && echo "$file" && base64 -w0 "$file" && echo
+          done
+
   steam-runtime:
     name: Steam Runtime (sniper, GCC 10)
     runs-on: ubuntu-24.04
@@ -202,7 +245,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [format, linux, sanitizers, tidy, steam-runtime, macos, windows]
+    needs: [format, linux, sanitizers, fuzz, tidy, steam-runtime, macos, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

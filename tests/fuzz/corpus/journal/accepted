@@ -1,0 +1,3 @@
+RCAQ 1
+{"clockOffset":-42,"accepted":[{"sessionId":"0193f1a2-7c4e-7b3d-9a51-2e8f6c0d4b17","token":"rca_pt_token","gameVersion":"1.09.3","buildHash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","state":{"toggles":{"infinite_health":false,"uncapped_fps":true},"mods":[{"id":"hd-textures","version":"2.1.0"}]},"startedAt":1795000000,"items":[{"unlock":{"apiKeyName":"BOSS_ONE","earnedAt":"2026-11-29T18:04:05Z"}},{"update":{"toggles":{"infinite_health":true},"mods":[]}}]}],"offline":[]}
+ec48110d95e60fd561ff23b884cbb073f344a8e18047e1322b3ef3936092dd8b

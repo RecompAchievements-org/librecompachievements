@@ -62,17 +62,19 @@ online session can stay hardcore; unlocks from a session played fully offline sy
 | `include/rca/` | Public C API. Only plain C types and functions, marked `RCA_API`; no C++ types cross it |
 | `src/` | Implementation in C++17, in namespace `rca`: `crypto/` (SHA-256, HMAC-SHA256), `encoding` (base64url, hex), `json` (strict RFC 8259 reader and writer), `random` (OS secure randomness, nonces, UUIDs), `signing` (game keys and request signatures), `transport/` (HTTP: WinHTTP on Windows, libcurl loaded at runtime elsewhere, and the adapter for a game's own `rca_transport`), `protocol` (paths, user agent, problem codes, HTTP dates), `storage` (data folder, player token file, atomic file writes, and the queue's file lock), `journal` (the on-disk unlock queue's format: versioned, checksummed, read strictly), `session` (session request bodies and responses), `build_hash` (find and hash the game's executable), `client` (the client and its worker thread: device link, sessions, heartbeats, retries, events), `api.cpp` (the public C functions). Everything but the public API is built as the `rca_core` object library, linked into the SDK and directly into the tests (a shared SDK exports only `rca_*`) |
 | `cmake/` | Warning flags, the `version.h` template, and the package config template |
-| `tests/` | doctest unit tests (`client_test.cpp` drives the client against `fake_server.hpp`, a scripted platform, at 1/1000 time scale), the journal tests (including a crash mid-write on POSIX), the C API tests, a C header test, the mock-server integration tests, and `tests/package` (an installed-package consumer) |
+| `tests/` | doctest unit tests (`client_test.cpp` drives the client against `fake_server.hpp`, a scripted platform, at 1/1000 time scale), the journal tests (including a crash mid-write on POSIX), the C API tests, a C header test, the mock-server integration tests, `tests/package` (an installed-package consumer), and `tests/fuzz` (libFuzzer targets for the JSON and unlock queue readers, built with `RCA_BUILD_FUZZERS`, a seed corpus per target, and `json.dict`) |
 | `examples/` | `console/main.c`: a C99 console "game" using the whole API against the mock server (public example key only); CTest runs it through `mock_server.py --run` with `{url}` |
 | `third_party/` | Vendored libraries, each listed with version and license in `third_party/README.md` |
 | `tools/mock-server/` | `mock_server.py`: the platform's SDK API in memory (Python 3.8+ standard library only), with signature checks and test-only `/__mock/*` controls. CTest runs the integration tests through `--run` |
-| `CMakePresets.json` | `debug`, `release`, `ci`, `asan`, `tsan`, `tidy`, `msvc` |
+| `CMakePresets.json` | `debug`, `release`, `ci`, `asan`, `tsan`, `fuzz` (Clang on Linux), `tidy`, `msvc` |
 | `.github/workflows/ci.yml` | CI on PRs into `develop`/`main`, summarized by the `CI result` check |
 | `.github/workflows/release.yml` | On a published GitHub release: checks the tag against the SDK version, builds and tests the shared library on Windows, Linux (Steam Runtime), and macOS (universal), attaches the packages and `SHA256SUMS.txt`, and signs build provenance (`actions/attest`). Run by hand, it's a dry run that attaches nothing |
 
 Before handing work back, run `cmake --preset ci`, `cmake --build --preset ci`, and
 `ctest --preset ci`, plus `clang-format --dry-run --Werror` on the changed C and C++ files. Run
-the `asan`, `tsan`, and `tidy` presets when changing threads, memory handling, or many sources.
+the `asan`, `tsan`, and `tidy` presets when changing threads, memory handling, or many sources,
+and the `fuzz` preset (each target for a few minutes) when changing the JSON or unlock queue
+reader; add a seed to `tests/fuzz/corpus/` for each new input shape that its target accepts.
 
 - The version is set in the root `CMakeLists.txt` (`project(VERSION …)` and
   `RCA_VERSION_PRERELEASE`); `rca/version.h` and `rca/export.h` are generated into the build
