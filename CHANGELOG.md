@@ -8,6 +8,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
 
 ## [Unreleased]
 
+## [1.0.0-alpha.2] - 2026-12-09
+
+Offline play and resilience: unlocks now survive the game exiting or crashing, and a game started
+without a connection plays a fully offline session that syncs later as softcore. Both
+limitations of alpha.1 are gone.
+
 ### Added
 
 - Unsent unlocks are kept on disk in the data folder (`unlock_queue`, written atomically and
@@ -73,5 +79,6 @@ started without a connection can't play a fully offline session yet. Both come w
 - CI on Linux (GCC and Clang), the Steam Runtime, macOS, and Windows, with sanitizers, clang-tidy,
   and clang-format checks.
 
-[Unreleased]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.1...HEAD
+[Unreleased]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.2...HEAD
+[1.0.0-alpha.2]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.1...v1.0.0-alpha.2
 [1.0.0-alpha.1]: https://github.com/RecompAchievements-org/librecompachievements/releases/tag/v1.0.0-alpha.1
