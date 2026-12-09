@@ -1,9 +1,11 @@
 #ifndef RCA_CLIENT_HPP
 #define RCA_CLIENT_HPP
 
+#include "journal.hpp"
 #include "rca/rca.h"
 #include "session.hpp"
 #include "signing.hpp"
+#include "storage.hpp"
 #include "transport/transport.hpp"
 
 #include <atomic>
@@ -131,6 +133,9 @@ class Client {
         int failed_attempts = 0;
     };
 
+    // Not due again until the next start or the next session the platform accepts.
+    static constexpr Clock::time_point kHeld = Clock::time_point::max();
+
     // The worker's view of the running session.
     struct Session {
         /** The player token the session was started with. Every request of the session uses it,
@@ -140,43 +145,54 @@ class Client {
         session::State state;
         std::optional<std::string> party_id;
         session::Presence presence;
-        std::string id; // Empty until the platform accepts the session.
         bool hardcore = false;
         unsigned softcore_reasons = 0;
+        bool refused = false; // The platform refused to start it: no more attempts.
         std::chrono::seconds heartbeat_interval{45};
-        Clock::time_point next_start; // While not started: the next attempt.
+        Clock::time_point next_start; // While not accepted: the next attempt.
         Clock::time_point next_heartbeat;
         int failed_attempts = 0;
-        std::int64_t started_at = 0; // Unix seconds, server time, when the platform accepted it.
 
-        /** Unlocks and toggle/mod updates in the order they happened in the game. They are sent
-         *  in that order, so the platform judges each unlock against the state it was earned in;
-         *  each update keeps the state of its moment, so a toggle turned on and off again before
-         *  it was sent still reaches the platform.
+        /** Unlocks earned before the platform accepted the session. The platform never saw that
+         *  part of it, so they are sent as an offline session (softcore).
         **/
-        struct Outgoing {
-            bool is_update = false;
-            session::Unlock unlock;
-            session::State state;
-        };
-        std::deque<Outgoing> outbox;
+        journal::OfflineSession before;
+
+        /** Once accepted (`accepted.session_id` set): unlocks and toggle/mod updates in the order
+         *  they happened in the game. They are sent in that order, so the platform judges each
+         *  unlock against the state it was earned in; each update keeps the state of its moment.
+        **/
+        journal::AcceptedSession accepted;
         Clock::time_point next_send;
         int send_attempts = 0;
+
+        [[nodiscard]] bool is_accepted() const {
+            return !accepted.session_id.empty();
+        }
     };
 
-    // Unlocks of a session that expired, sent as an offline session (always softcore).
+    // What an earlier session (or an earlier run) still has to send to its platform session.
+    struct Replay {
+        journal::AcceptedSession session;
+        Clock::time_point next_send;
+        int attempts = 0;
+    };
+
+    // A session sent with POST /offline-sessions (always softcore).
     struct OfflineBatch {
-        std::string token; // The expired session's token.
-        std::string body;
-        std::vector<std::string> api_key_names;
+        journal::OfflineSession session;
         Clock::time_point next_try;
         int attempts = 0;
     };
 
-    enum class Delivery : std::uint8_t {
-        sent,    // Done: move on to the next one.
-        retry,   // Not now: try again later, keeping the order.
-        handled, // A problem ended or replaced the session; nothing more to do here.
+    // How the platform answered one unlock or update of an accepted session.
+    enum class Answer : std::uint8_t {
+        sent,            // Done (recorded, or refused for good and reported): move on.
+        retry,           // Not now: try again later, keeping the order.
+        gone,            // The platform no longer takes the session: its unlocks go offline.
+        invalid_token,   // The token was revoked.
+        cannot_collect,  // The account can't earn achievements yet.
+        update_required, // The game key or the SDK is no longer accepted.
     };
 
     void queue(Command command);
@@ -185,22 +201,37 @@ class Client {
     void shut_down(const std::deque<Command>& pending);
     [[nodiscard]] std::optional<Clock::time_point> next_due() const;
     void do_due_work();
+    void begin_session(const Command& command);
     void start_session();
     void retry_session_start(std::optional<std::chrono::seconds> delay);
     void send_heartbeat();
     void send_outbox();
-    Delivery send_unlock(const session::Unlock& unlock, const std::string& token);
-    Delivery send_update(const session::State& state, const std::string& token);
-    void send_offline_batch();
+    void send_replay(Replay& replay);
+    Answer deliver(journal::AcceptedSession& session, const journal::Outgoing& item, bool live);
+    // The answer a refused session request stands for; nothing for other refusals.
+    std::optional<Answer> session_problem(const HttpResponse& response, const std::string& code);
+    void handle_live_problem(Answer answer);
+    void send_offline_batch(OfflineBatch& batch);
+    void queue_offline(journal::OfflineSession session, bool held);
+    void close_before(std::int64_t ended_at);
     void abandon_to_offline();
-    void carry_unlocks();
+    void hold_accepted();
+    void release_held();
+    // Reports each row of an offline session's 200 answer; false if the body is malformed.
+    [[nodiscard]] bool report_offline_results(const std::string& body);
     void report_unlock(const session::UnlockResult& result);
     void reject_unlock(const std::string& api_key_name, rca_unlock_rejection reason);
     void end_session();
     void session_failed(rca_session_failure reason);
     void sign_out();
-    // Handles answers every session request shares; true when it handled `response`.
-    bool handle_session_problem(const HttpResponse& response, const std::string& code);
+    void flush_token(const std::string& token);
+    void discard_token(const std::string& token, const char* why);
+    void load_queue();
+    void persist();
+    [[nodiscard]] std::size_t waiting_unlocks() const;
+    [[nodiscard]] std::int64_t server_now() const;
+    [[nodiscard]] journal::OfflineSession new_segment(const std::string& token,
+                                                      const session::State& state);
     [[nodiscard]] std::string current_token();
     [[nodiscard]] const std::string& build_hash();
     void run();
@@ -235,10 +266,13 @@ class Client {
     std::optional<Link> link_;
     std::optional<Session> session_;
     std::optional<std::string> build_hash_;
-    std::deque<session::Unlock> carried_; // Waiting for the next session to start.
+    std::deque<Replay> replays_;
     std::deque<OfflineBatch> offline_batches_;
     std::optional<std::chrono::seconds> retry_after_; // From the last answer that asked to wait.
     std::atomic<std::int64_t> clock_offset_seconds_{0};
+    std::optional<storage::FileLock> queue_lock_; // Held while this client owns the unlock queue.
+    std::string persisted_;                       // The unlock queue's text on disk.
+    std::int64_t persisted_offset_ = 0;
 
     // Owned by the game's thread.
     Event current_event_; // The event poll() last returned; its strings back the rca_event.
