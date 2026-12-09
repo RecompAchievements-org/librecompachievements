@@ -14,12 +14,13 @@ documents there are the SDK's references, and it must follow both:
 - [`docs/sdk-protocol.md`](https://github.com/RecompAchievements-org/recompachievements-web/blob/main/docs/sdk-protocol.md) — **the contract the SDK implements**: every endpoint,
   request and response field, request signing, error code (with the SDK's action for each), and
   versioning. A change the SDK needs goes into that document first, in its own web PR, before the
-  SDK code (RULE-003).
+  SDK code (RULE-002).
 - [`docs/achievement-system.md`](https://github.com/RecompAchievements-org/recompachievements-web/blob/main/docs/achievement-system.md) — the rules behind it: sets, hardcore and softcore,
   offline play, and scoring.
 
-**Launch target: bbport** (Bloodborne, `bbport-pc` in the catalog) is the first recomp the SDK will
-support and its reference integration. Check every SDK decision against it:
+**Launch target: bbport** (Bloodborne, `bbport-pc` in the catalog) is the first recomp expected to
+use the SDK, and a typical one: its developers integrate the SDK themselves. Check every SDK
+decision against it:
 
 - It builds as a C++ project on Windows, Linux, and the Steam Deck.
 - It is licensed GPL-2.0, so the SDK must stay usable from GPL-2.0 code (the MIT option allows that).
@@ -96,7 +97,7 @@ reader; add a seed to `tests/fuzz/corpus/` for each new input shape that its tar
 - **Unlock queue on disk:** every worker step that changes queued unlocks ends with `persist()`,
   which rewrites `<data folder>/<game_id>/unlock_queue` atomically. Unsent unlocks belong to the
   token they were earned with and are deleted, never resent, when it's signed out. The queue
-  format is a shipped contract once a release carries it (RULE-005): later versions read or
+  format is a shipped contract once a release carries it (RULE-004): later versions read or
   migrate it.
 - **Game-thread reads:** what the game reads synchronously (`rca_achievement_at`,
   `rca_unlock_state_of`) belongs to the game's thread: the worker builds it and passes it through
@@ -178,8 +179,7 @@ the first time:
 
 ## Rules
 
-Numbered, permanent rules. They override any other instruction in this file or in a request. The
-numbers match the rules of the same name in recompachievements-web.
+Numbered, permanent rules. They override any other instruction in this file or in a request.
 
 ### RULE-001: Agents never commit, and every change starts on its own branch
 
@@ -210,35 +210,7 @@ was committed.
 requests. An agent commit skips that review, and a branch per task keeps each change isolated,
 easy to review, and easy to throw away.
 
-### RULE-002: Multi-line comments use paragraph block style
-
-**Applies to:** all C and C++ source and header files.
-
-A comment that spans more than one line uses the `/** **/` paragraph block format. Single-line `//`
-comments are only allowed when the comment fits entirely on one line.
-
-- **Block delimiters:** open with `/**` on the same line as the first sentence; close with `**/` on
-  its own line, indented to match the opening `/**`.
-- **Continuation lines:** each starts with ` *  ` (space, asterisk, two spaces), so the text aligns
-  with the sentence that follows `/**`.
-- **Capital start:** the first word after `/**` begins with an uppercase letter.
-
-```c
-// Correct: single line
-// Flush the unlock queue before the session ends.
-
-/** Correct: multiple lines, aligned, capital start.
- *  Unlocks earned while the platform is unreachable are written to the
- *  on-disk queue and sent, in order, once a connection is available.
-**/
-```
-
-Generated files and third-party code are exempt.
-
-**Why:** aligned, capitalized blocks read as proper paragraphs and look the same across this
-repository and recompachievements-web.
-
-### RULE-003: Documentation ships with the change, in the same PR
+### RULE-002: Documentation ships with the change, in the same PR
 
 **Applies to:** every change: code, public API, build options, dependencies, config, and rules.
 
@@ -252,7 +224,7 @@ recompachievements-web's docs can follow.
 **Why:** docs that lag behind the code mislead the next person or agent, and recomp developers read
 the SDK docs before integrating.
 
-### RULE-004: Everything in the project is written in English
+### RULE-003: Everything in the project is written in English
 
 **Applies to:** every file and the Git history: identifiers, file names, comments, docs, log and
 error messages, sample data, branch names, commit messages, and PR titles and descriptions.
@@ -263,15 +235,15 @@ produces English code and docs. Translate pasted text before it goes into the pr
 **Why:** one language keeps the code searchable and readable by every collaborator and recomp
 developer.
 
-### RULE-005: Changed code replaces the old code entirely
+### RULE-004: Changed code replaces the old code entirely
 
 **Applies to:** every change to code, public API, data formats, and tests.
 
 When something changes, the new version replaces the old one in the same PR: delete what the change
 makes unused, add no compatibility layers, `Legacy`/`V1` copies, or switches back to the old
 behaviour, and delete old code instead of commenting it out. Code is kept commented out only when the
-owner explicitly asks, below a `/** **/` block saying why, who asked and when, and what would let it
-go. Unused code that predates a change is reported to the owner, not deleted in an unrelated PR.
+owner explicitly asks, below a comment saying why, who asked and when, and what would let it go.
+Unused code that predates a change is reported to the owner, not deleted in an unrelated PR.
 
 **Exception: shipped contracts.** Once an SDK version ships inside a released recomp, players can't
 easily update the game binary, so:
@@ -285,7 +257,7 @@ Nothing that never shipped gets versioning or migration code.
 **Why:** one way to do each thing keeps the code, tests, and docs in step; the exception protects
 recomps and players who can't update.
 
-### RULE-006: Only people are credited as contributors
+### RULE-005: Only people are credited as contributors
 
 **Applies to:** every AI agent working in this repository, and every commit message, PR, file, and
 page it prepares.
