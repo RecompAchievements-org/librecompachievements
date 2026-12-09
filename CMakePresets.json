@@ -53,6 +53,22 @@
       }
     },
     {
+      "name": "fuzz",
+      "displayName": "libFuzzer targets with ASan + UBSan (Clang on Linux)",
+      "inherits": "ci",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "RCA_BUILD_TESTS": "OFF",
+        "RCA_BUILD_EXAMPLES": "OFF",
+        "RCA_BUILD_FUZZERS": "ON",
+        "CMAKE_C_FLAGS": "-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined"
+      }
+    },
+    {
       "name": "tidy",
       "displayName": "clang-tidy (checks are errors)",
       "inherits": "ci",
@@ -76,6 +92,7 @@
     { "name": "ci", "configurePreset": "ci" },
     { "name": "asan", "configurePreset": "asan" },
     { "name": "tsan", "configurePreset": "tsan" },
+    { "name": "fuzz", "configurePreset": "fuzz" },
     { "name": "tidy", "configurePreset": "tidy" },
     { "name": "msvc", "configurePreset": "msvc", "configuration": "Debug" }
   ],
@@ -91,6 +108,7 @@
     { "name": "ci", "inherits": "base", "configurePreset": "ci" },
     { "name": "asan", "inherits": "base", "configurePreset": "asan" },
     { "name": "tsan", "inherits": "base", "configurePreset": "tsan" },
+    { "name": "fuzz", "inherits": "base", "configurePreset": "fuzz" },
     { "name": "msvc", "inherits": "base", "configurePreset": "msvc", "configuration": "Debug" }
   ]
 }

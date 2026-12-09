@@ -19,6 +19,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
   without a connection, a slow start, a refused start) sync later as an offline session
   (softcore). Offline sessions are resent with the same ID, so a retry never counts twice, and
   are moved back in time if the computer's clock ran ahead of the platform's.
+- Fuzzing: libFuzzer targets for the JSON reader and the unlock queue reader (`tests/fuzz`, the
+  `RCA_BUILD_FUZZERS` option and the `fuzz` preset), run over their seed corpus and fuzzed for a
+  fixed time on every pull request.
 
 ### Changed
 
@@ -27,7 +30,6 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
   the count. Earlier, they were kept for whichever account linked next.
 - Unlocks earned before the platform accepted the session go to an offline session instead of
   the online one, as the protocol now requires.
-
 - The README explains where a game's ID, key, set, and verified builds come from (the platform's
   developer portal), and how to test without the release key, now that the platform API is live.
 

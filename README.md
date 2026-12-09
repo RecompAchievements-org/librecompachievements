@@ -33,6 +33,7 @@ On Windows, use the `msvc` preset (Visual Studio) for all three commands.
 | `ci` | Debug build with warnings as errors, as CI runs it |
 | `asan`, `tsan` | AddressSanitizer + UndefinedBehaviorSanitizer, and ThreadSanitizer (GCC or Clang) |
 | `tidy` | Builds the library with `clang-tidy` checks as errors (`clang-tidy` on `PATH`) |
+| `fuzz` | libFuzzer targets with ASan + UBSan (Clang on Linux; Apple Clang lacks libFuzzer) |
 | `msvc` | Visual Studio on Windows |
 
 Add `-DBUILD_SHARED_LIBS=ON` to the configure step for a shared library instead of a static one.
@@ -41,6 +42,17 @@ Format C and C++ files with `clang-format` 23 (`.clang-format`) before opening a
 The tests include networking tests against a mock of the platform's API
 ([`tools/mock-server/mock_server.py`](tools/mock-server/mock_server.py), Python 3.8+ standard
 library only); CMake skips them when Python isn't found.
+
+The two readers of outside input, the JSON reader (network responses) and the unlock queue reader
+(a file on the player's disk), have libFuzzer targets in [`tests/fuzz/`](tests/fuzz/). CTest runs
+each over its seed corpus; to fuzz one for a while:
+
+```bash
+cmake --preset fuzz && cmake --build --preset fuzz && ctest --preset fuzz
+mkdir -p build/fuzz/corpus
+./build/fuzz/tests/fuzz/rca_fuzz_json -max_total_time=300 -dict=tests/fuzz/json.dict \
+    build/fuzz/corpus tests/fuzz/corpus/json   # or rca_fuzz_journal with corpus/journal
+```
 
 ### The example
 
@@ -299,7 +311,8 @@ librecompachievements/
 ├── include/rca/        # Public C API (the only binary interface)
 ├── src/                # Implementation (C++17)
 ├── cmake/              # Build helpers, version header, and package config templates
-├── tests/              # Unit tests (doctest), a C header test, and an install test (tests/package)
+├── tests/              # Unit tests (doctest), a C header test, an install test (tests/package),
+│                       #   and libFuzzer targets with their seed corpus (tests/fuzz)
 ├── examples/           # The console example game (examples/console)
 ├── third_party/        # Vendored libraries, listed with versions and licenses in its README
 ├── tools/mock-server/  # Mock of the platform's SDK API, for tests and local development
