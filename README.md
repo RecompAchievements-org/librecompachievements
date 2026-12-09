@@ -139,7 +139,7 @@ librecompachievements/
 ├── third_party/        # Vendored libraries, listed with versions and licenses in its README
 ├── tools/mock-server/  # Mock of the platform's SDK API, for tests and local development
 ├── CMakePresets.json   # Build, test, sanitizer, and lint presets
-└── .github/workflows/  # CI
+└── .github/            # CI and release workflows, and the integration feedback form
 ```
 
 Release notes are in [CHANGELOG.md](CHANGELOG.md).
@@ -151,6 +151,10 @@ larger changes before a pull request. Write code, comments, docs, and commit mes
 and update any documentation your change affects in the same pull request. CI also compares the
 library's ABI with the newest release, so a change that would break games built against it is
 caught. AI-assisted contributions should follow [`AGENTS.md`](AGENTS.md).
+
+Integrated the SDK into a recomp? Tell us how it went with the
+[integration feedback](https://github.com/RecompAchievements-org/librecompachievements/issues/new?template=integration-feedback.yml)
+form: what worked, what didn't, and what the docs were missing.
 
 **On AI assistance:** AI tools are used in the development of this project. Every change is
 reviewed and committed by a human maintainer, and only people are credited as contributors.
