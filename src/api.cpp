@@ -52,6 +52,12 @@ bool has_control_character(std::string_view text) {
     });
 }
 
+/** The smallest rca_transport accepted: its 1.0 fields. A later SDK may add fields at the end and
+ *  read them only when struct_size covers them, so games built against 1.0 keep working.
+**/
+constexpr std::size_t kMinTransportSize =
+    offsetof(rca_transport, free_response) + sizeof(rca_transport::free_response);
+
 rca_result invalid(const rca_config* config, const char* message) {
     log_to(config, RCA_LOG_ERROR, message);
     return RCA_ERROR_INVALID_ARGUMENT;
@@ -136,7 +142,7 @@ extern "C" rca_result rca_client_create(const rca_config* config, rca_client** o
         const auto* locale = field_or<const char*>(config, config->locale, nullptr);
         const auto* custom = field_or<const rca_transport*>(config, config->transport, nullptr);
         if (custom != nullptr &&
-            (custom->struct_size < sizeof(rca_transport) || custom->send == nullptr)) {
+            (custom->struct_size < kMinTransportSize || custom->send == nullptr)) {
             return invalid(config, "rca_config.transport must have struct_size and send set");
         }
 

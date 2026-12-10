@@ -52,7 +52,7 @@ Pin a release tag, and update it when you choose to:
 include(FetchContent)
 FetchContent_Declare(librecompachievements
     GIT_REPOSITORY https://github.com/RecompAchievements-org/librecompachievements.git
-    GIT_TAG v1.0.0-alpha.3)
+    GIT_TAG v1.0.0)
 FetchContent_MakeAvailable(librecompachievements)
 
 target_link_libraries(my_recomp PRIVATE rca::rca)
@@ -179,7 +179,8 @@ void achievements_frame(void) {
 }
 ```
 
-Strings in an event stay valid until the next `rca_poll()` call: copy what you keep.
+Strings in an event stay valid until the next `rca_poll()` call: copy what you keep. Later 1.x
+versions may add event types: ignore the ones you don't handle, as the `default:` case does.
 
 ### The link screen
 

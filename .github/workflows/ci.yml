@@ -62,9 +62,8 @@ jobs:
           RCA_VERSION=ci doxygen docs/Doxyfile
 
   # Compares the shared library's ABI with the newest release: a game built against that release
-  # must keep working with this one. During alpha an ABI change is allowed (and noted in
-  # CHANGELOG.md), so it only adds a warning; from 1.0 it will fail the job. The job fails now only
-  # if the check itself can't run. abigail-tools is a CI-only tool (LGPL): nothing from it ships.
+  # must keep working with this one, so any incompatible change fails the job (it needs a new major
+  # version). abigail-tools is a CI-only tool (LGPL): nothing from it ships.
   abi:
     name: ABI check
     runs-on: ubuntu-24.04
@@ -97,14 +96,23 @@ jobs:
           done
 
       # abidiff's exit status is a bit field: 1 = it failed, 2 = usage error, 4 = the ABI changed,
-      # 8 = a function or variable was removed. Only the public headers' types count.
+      # 8 = a function or variable was removed. Only the public headers' types count, and new
+      # functions (--no-added-syms) and new enum values (harmless to abidiff) don't. Any other change
+      # goes to .github/abi-check.py, which accepts only fields added at the end of the input structs
+      # the SDK reads by struct_size; abidiff's own suppressions can't express that reliably.
       - name: Compare
         run: |
           status=0
-          abidiff --headers-dir1 "$RUNNER_TEMP/base/include" --headers-dir2 "$RUNNER_TEMP/head/include" \
+          abidiff --leaf-changes-only --no-added-syms \
+            --headers-dir1 "$RUNNER_TEMP/base/include" --headers-dir2 "$RUNNER_TEMP/head/include" \
             "$RUNNER_TEMP/base/lib/librecompachievements.so" \
             "$RUNNER_TEMP/head/lib/librecompachievements.so" > abi-report.txt || status=$?
           cat abi-report.txt
+          verdict=0
+          if [ $((status & 12)) -ne 0 ]; then
+            python3 .github/abi-check.py abi-report.txt > abi-verdict.txt || verdict=$?
+            cat abi-verdict.txt
+          fi
           {
             echo "### ABI compared with $BASE_TAG"
             echo
@@ -113,6 +121,7 @@ jobs:
             else
               echo '```'
               cat abi-report.txt
+              [ "$verdict" -eq 0 ] || cat abi-verdict.txt
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -120,10 +129,9 @@ jobs:
             echo "::error::abidiff couldn't compare the libraries (exit status $status)."
             exit 1
           fi
-          # abidiff marks only removed functions and variables as incompatible: a changed struct
-          # layout gets just "changed", so every change needs a look.
-          if [ $((status & 12)) -ne 0 ]; then
-            echo "::warning::The public ABI changed since $BASE_TAG (see the job summary). Allowed during alpha; note it in CHANGELOG.md if it can break games built against $BASE_TAG."
+          if [ "$verdict" -ne 0 ]; then
+            echo "::error::The public ABI changed incompatibly since $BASE_TAG (see the job summary): games built against it could break. Keep the change compatible, or it needs a new major version."
+            exit 1
           fi
 
   linux:

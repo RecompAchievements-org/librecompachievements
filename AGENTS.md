@@ -70,7 +70,7 @@ online session can stay hardcore; unlocks from a session played fully offline sy
 | `tools/mock-server/` | `mock_server.py`: the platform's SDK API in memory (Python 3.8+ standard library only), with signature checks and test-only `/__mock/*` controls. CTest runs the integration tests through `--run` |
 | `CMakePresets.json` | `debug`, `release`, `ci`, `asan`, `tsan`, `fuzz` (Clang on Linux), `tidy`, `msvc` |
 | `.github/ISSUE_TEMPLATE/` | `integration-feedback.yml`, the issue form for recomp developers reporting how an integration went (it reminds them never to paste keys or tokens), and `config.yml`, which sends questions to Discussions and vulnerabilities to private reports |
-| `.github/workflows/ci.yml` | CI on PRs into `develop`/`main`, summarized by the `CI result` check; its `docs` job builds the API reference and fails on any Doxygen warning, and its `abi` job compares the shared library's public ABI with the newest `v*` release tag (`abidiff`, from the CI-only abigail-tools) and reports changes in the job summary |
+| `.github/workflows/ci.yml` | CI on PRs into `develop`/`main`, summarized by the `CI result` check; its `docs` job builds the API reference and fails on any Doxygen warning, and its `abi` job compares the shared library's public ABI with the newest `v*` release tag (`abidiff`, from the CI-only abigail-tools, judged by `.github/abi-check.py`), reports changes in the job summary, and fails on an incompatible one |
 | `.github/workflows/release.yml` | On a published GitHub release: checks the tag against the SDK version, builds and tests the shared library on Windows, Linux (Steam Runtime), and macOS (universal), attaches the packages, the API reference (`librecompachievements-<version>-docs.zip`), and `SHA256SUMS.txt`, and signs build provenance (`actions/attest`). Run by hand, it's a dry run that attaches nothing |
 
 Before handing work back, run `cmake --preset ci`, `cmake --build --preset ci`, and
@@ -185,15 +185,19 @@ the first time:
   50 characters (`feat(sdk): queue unlocks on disk`). Scope with the area changed, or `repo`.
 - Never stage secrets, build output, or local tooling folders.
 - Every user-visible change gets a line under `[Unreleased]` in `CHANGELOG.md`.
-- **ABI changes:** CI's `abi` job warns when the public ABI differs from the newest release. During
-  alpha that's allowed, but a change that can break a game built against that release (a changed
-  struct layout or enum, a removed or changed function) gets a `CHANGELOG.md` line saying so. From
-  1.0 on, the job fails on any such change.
-- **Releasing** (the owner): on a `chore/` branch, move `[Unreleased]` in `CHANGELOG.md` under a
+- **ABI changes:** CI's `abi` job fails when the public ABI changed incompatibly since the newest
+  release. In 1.x only new functions, new enum values (before `…_MAX_ENUM`), and new fields at the
+  end of `rca_config`, `rca_session_options`, and `rca_transport` (read through
+  `has_field`/`has_option`, never past the game's `struct_size`) pass; `.github/abi-check.py`
+  decides what abidiff reports. Never grow a struct the SDK writes into (`rca_event`,
+  `rca_achievement`, ...). An incompatible change needs SDK 2.0.
+- **Releasing** (the owner): on a `chore/` branch, set the version in `CMakeLists.txt` (empty
+  `RCA_VERSION_PRERELEASE`) and move `[Unreleased]` in `CHANGELOG.md` under a
   `[<version>] - <date>` heading, then merge `develop` into `main`. Publish a GitHub release whose
-  tag is `v` plus the version in `CMakeLists.txt` (e.g. `v1.0.0-alpha.1`), targeting `main`,
-  marked as a pre-release while in alpha; `release.yml` refuses a tag that doesn't match and attaches
-  the packages. Afterwards, raise `RCA_VERSION_PRERELEASE` (or the version) on `develop`.
+  tag is `v` plus the version (e.g. `v1.1.0`), targeting `main` and marked as the latest release;
+  `release.yml` refuses a tag that doesn't match and attaches the packages. Afterwards, on
+  `develop`, raise the version to the next minor with `RCA_VERSION_PRERELEASE` set to `dev` (e.g.
+  `1.2.0-dev`).
 
 ## Rules
 
