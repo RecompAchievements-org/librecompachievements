@@ -8,6 +8,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
 
 ## [Unreleased]
 
+## [1.0.0-alpha.3] - 2026-12-09
+
+Ready for integrators: a step-by-step integration guide, a browsable API reference attached to
+every release, and an issue form for feedback. The public API and the unlock queue format are
+unchanged from alpha.2, so games built against it keep working.
+
 ### Added
 
 - An API reference built with Doxygen from the public headers, with the integration guide and the
@@ -89,6 +95,7 @@ started without a connection can't play a fully offline session yet. Both come w
 - CI on Linux (GCC and Clang), the Steam Runtime, macOS, and Windows, with sanitizers, clang-tidy,
   and clang-format checks.
 
-[Unreleased]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.2...HEAD
+[Unreleased]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.3...HEAD
+[1.0.0-alpha.3]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.2...v1.0.0-alpha.3
 [1.0.0-alpha.2]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.1...v1.0.0-alpha.2
 [1.0.0-alpha.1]: https://github.com/RecompAchievements-org/librecompachievements/releases/tag/v1.0.0-alpha.1

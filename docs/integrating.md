@@ -52,7 +52,7 @@ Pin a release tag, and update it when you choose to:
 include(FetchContent)
 FetchContent_Declare(librecompachievements
     GIT_REPOSITORY https://github.com/RecompAchievements-org/librecompachievements.git
-    GIT_TAG v1.0.0-alpha.2)
+    GIT_TAG v1.0.0-alpha.3)
 FetchContent_MakeAvailable(librecompachievements)
 
 target_link_libraries(my_recomp PRIVATE rca::rca)
