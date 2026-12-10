@@ -6,11 +6,13 @@
 #include "session.hpp"
 #include "storage.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <memory>
 #include <new>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // The C API: thin wrappers that validate arguments and call rca::Client.
@@ -41,6 +43,20 @@ void log_to(const rca_config* config, rca_log_level level, const char* message) 
         log(field_or<void*>(config, config->log_user_data, nullptr), level, message);
     }
 }
+
+// True when text has a control character (such as a line break), which no header value may carry.
+bool has_control_character(std::string_view text) {
+    return std::any_of(text.begin(), text.end(), [](char character) {
+        const auto byte = static_cast<unsigned char>(character);
+        return byte < 0x20 || byte == 0x7F;
+    });
+}
+
+/** The smallest rca_transport accepted: its 1.0 fields. A later SDK may add fields at the end and
+ *  read them only when struct_size covers them, so games built against 1.0 keep working.
+**/
+constexpr std::size_t kMinTransportSize =
+    offsetof(rca_transport, free_response) + sizeof(rca_transport::free_response);
 
 rca_result invalid(const rca_config* config, const char* message) {
     log_to(config, RCA_LOG_ERROR, message);
@@ -96,7 +112,7 @@ extern "C" rca_result rca_client_create(const rca_config* config, rca_client** o
     if (config == nullptr || config->struct_size < offsetof(rca_config, game_version)) {
         return RCA_ERROR_INVALID_ARGUMENT;
     }
-    if (config->game_id == nullptr || !rca::protocol::is_valid_game_id(config->game_id)) {
+    if (config->game_id == nullptr || !rca::protocol::is_uuid(config->game_id)) {
         return invalid(config, "rca_config.game_id must be the game's ID (a UUID)");
     }
     std::optional<rca::GameKey> key =
@@ -115,14 +131,18 @@ extern "C" rca_result rca_client_create(const rca_config* config, rca_client** o
                                "computer)");
     }
 
+    const auto* version = field_or<const char*>(config, config->game_version, nullptr);
+    if (version != nullptr && has_control_character(version)) {
+        return invalid(config, "rca_config.game_version must not contain control characters");
+    }
+
     try {
-        const auto* version = field_or<const char*>(config, config->game_version, nullptr);
         const auto* data_dir = field_or<const char*>(config, config->data_dir, nullptr);
         const auto* executable = field_or<const char*>(config, config->executable_path, nullptr);
         const auto* locale = field_or<const char*>(config, config->locale, nullptr);
         const auto* custom = field_or<const rca_transport*>(config, config->transport, nullptr);
         if (custom != nullptr &&
-            (custom->struct_size < sizeof(rca_transport) || custom->send == nullptr)) {
+            (custom->struct_size < kMinTransportSize || custom->send == nullptr)) {
             return invalid(config, "rca_config.transport must have struct_size and send set");
         }
 
@@ -265,7 +285,7 @@ rca_result read_session_options(const rca_session_options* options, rca::session
     state.mods = std::move(*mods);
     const char* party = has_option(options, &options->party_id) ? options->party_id : nullptr;
     if (party != nullptr) {
-        if (!rca::protocol::is_valid_game_id(party)) { // A party ID has the same UUID form.
+        if (!rca::protocol::is_uuid(party)) {
             return RCA_ERROR_INVALID_ARGUMENT;
         }
         party_id = party;

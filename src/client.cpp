@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <exception>
 #include <utility>
 
 namespace rca {
@@ -21,6 +22,11 @@ namespace {
 constexpr std::chrono::milliseconds kRequestTimeout{15000};
 constexpr std::chrono::seconds kSlowDownStep{5};
 constexpr std::chrono::seconds kMaxBackoff{60};
+// The link values the SDK accepts (in seconds); the platform's are well inside them.
+constexpr std::int64_t kMaxLinkInterval = 3600;
+constexpr std::int64_t kMaxLinkExpiresIn = 86400;
+// How long the worker rests after a step failed with an exception, so a repeating failure can't spin.
+constexpr std::chrono::seconds kFailurePause{1};
 
 const std::string* string_field(const json::Value& object, std::string_view name) {
     const json::Value* value = object.find(name);
@@ -59,7 +65,13 @@ Client::Client(ClientSettings settings) : settings_(std::move(settings)) {
     } else {
         log(RCA_LOG_WARNING, "no data folder found: a link will last only until the game exits");
     }
-    worker_ = std::thread([this] { run(); });
+    worker_ = std::thread([this] {
+        try {
+            run();
+            // NOLINTNEXTLINE(bugprone-empty-catch): nothing left to report to; the game goes on.
+        } catch (...) {
+        }
+    });
 }
 
 Client::~Client() {
@@ -320,32 +332,61 @@ void Client::push_event(Event event) {
 
 // Worker thread ------------------------------------------------------------------------------
 
+template <typename Step> bool Client::guarded(const Step& step) noexcept {
+    const auto report = [this](const char* what) noexcept {
+        try {
+            log(RCA_LOG_ERROR, std::string("internal error, continuing: ") + what);
+        } catch (...) { // NOLINT(bugprone-empty-catch): out of memory even for the log line.
+        }
+    };
+    try {
+        step();
+        return true;
+    } catch (const std::exception& exception) {
+        report(exception.what());
+    } catch (...) {
+        report("unknown exception");
+    }
+    return false;
+}
+
 void Client::run() {
-    load_queue();
+    guarded([this] { load_queue(); });
     std::unique_lock<std::mutex> lock(mutex_);
+    const auto rest_after_failure = [&](bool ok) {
+        if (!ok) {
+            wake_.wait_for(lock, scaled(kFailurePause), [this] { return stopping_; });
+        }
+    };
     for (;;) {
         if (stopping_) {
             std::deque<Command> pending;
             pending.swap(commands_);
             lock.unlock();
-            shut_down(pending);
+            guarded([&] { shut_down(pending); });
             return;
         }
         if (!commands_.empty()) {
             const Command command = std::move(commands_.front());
             commands_.pop_front();
             lock.unlock();
-            handle(command);
-            persist();
+            const bool ok = guarded([&] {
+                handle(command);
+                persist();
+            });
             lock.lock();
+            rest_after_failure(ok);
             continue;
         }
         const std::optional<Clock::time_point> due = next_due();
         if (due && Clock::now() >= *due) {
             lock.unlock();
-            do_due_work();
-            persist();
+            const bool ok = guarded([this] {
+                do_due_work();
+                persist();
+            });
             lock.lock();
+            rest_after_failure(ok);
             continue;
         }
         if (due) {
@@ -640,7 +681,8 @@ void Client::start_link(const std::string& device_name) {
     const std::optional<std::int64_t> interval =
         parsed ? integer_field(*parsed, "interval") : std::nullopt;
     if (device_code == nullptr || user_code == nullptr || uri == nullptr || !expires_in ||
-        !interval || *expires_in <= 0 || *interval < 0) {
+        !interval || *expires_in < 1 || *expires_in > kMaxLinkExpiresIn || *interval < 1 ||
+        *interval > kMaxLinkInterval) {
         log(RCA_LOG_ERROR, "the platform's link response was malformed");
         finish_link_failed(RCA_LINK_FAILURE_ERROR);
         return;
@@ -661,7 +703,7 @@ void Client::start_link(const std::string& device_name) {
     event.user_code = *user_code;
     event.verification_uri = *uri;
     event.verification_uri_complete = uri_complete != nullptr ? *uri_complete : *uri;
-    event.number = static_cast<int>(std::min<std::int64_t>(*expires_in, 86400));
+    event.number = static_cast<int>(*expires_in);
     push_event(std::move(event));
 }
 

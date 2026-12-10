@@ -24,7 +24,7 @@ std::string_view architecture_name();
 std::string user_agent(std::string_view game_id, std::string_view game_version);
 
 // True for a UUID in its 8-4-4-4-12 hexadecimal form.
-bool is_valid_game_id(std::string_view text);
+bool is_uuid(std::string_view text);
 
 // Unix seconds from an HTTP date (IMF-fixdate, e.g. "Sun, 29 Nov 2026 18:00:00 GMT").
 std::optional<std::int64_t> parse_http_date(std::string_view text);

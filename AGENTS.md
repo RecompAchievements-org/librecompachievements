@@ -70,7 +70,7 @@ online session can stay hardcore; unlocks from a session played fully offline sy
 | `tools/mock-server/` | `mock_server.py`: the platform's SDK API in memory (Python 3.8+ standard library only), with signature checks and test-only `/__mock/*` controls. CTest runs the integration tests through `--run` |
 | `CMakePresets.json` | `debug`, `release`, `ci`, `asan`, `tsan`, `fuzz` (Clang on Linux), `tidy`, `msvc` |
 | `.github/ISSUE_TEMPLATE/` | `integration-feedback.yml`, the issue form for recomp developers reporting how an integration went (it reminds them never to paste keys or tokens), and `config.yml`, which sends questions to Discussions and vulnerabilities to private reports |
-| `.github/workflows/ci.yml` | CI on PRs into `develop`/`main`, summarized by the `CI result` check; its `docs` job builds the API reference and fails on any Doxygen warning, and its `abi` job compares the shared library's public ABI with the newest `v*` release tag (`abidiff`, from the CI-only abigail-tools) and reports changes in the job summary |
+| `.github/workflows/ci.yml` | CI on PRs into `develop`/`main`, summarized by the `CI result` check; its `docs` job builds the API reference and fails on any Doxygen warning, and its `abi` job compares the shared library's public ABI with the newest `v*` release tag (`abidiff`, from the CI-only abigail-tools, judged by `.github/abi-check.py`), reports changes in the job summary, and fails on an incompatible one |
 | `.github/workflows/release.yml` | On a published GitHub release: checks the tag against the SDK version, builds and tests the shared library on Windows, Linux (Steam Runtime), and macOS (universal), attaches the packages, the API reference (`librecompachievements-<version>-docs.zip`), and `SHA256SUMS.txt`, and signs build provenance (`actions/attest`). Run by hand, it's a dry run that attaches nothing |
 
 Before handing work back, run `cmake --preset ci`, `cmake --build --preset ci`, and
@@ -96,7 +96,9 @@ When changing a public header or a doc page, run `mkdir -p build/docs && RCA_VER
   `rca_core` in the root `CMakeLists.txt`.
 - **Threading model:** public C functions run on the game's thread and only queue commands; one
   worker thread per client does all networking and queues events and log lines, which
-  `rca_poll()` hands to the game. Never call the game's callbacks from the worker.
+  `rca_poll()` hands to the game. Never call the game's callbacks from the worker. Each worker
+  step runs through `guarded`: an exception (out of memory, or one from the game's own transport)
+  is logged and the worker rests briefly, so nothing on the worker can end the game.
 - **Session order and tokens:** unlocks earned before the platform accepts a session go into its
   pending segment (`Session::before`), sent later as an offline session; after acceptance, unlocks
   and toggle/mod updates go through one ordered outbox (`Session::accepted.items`), each update
@@ -117,8 +119,11 @@ When changing a public header or a doc page, run `mkdir -p build/docs && RCA_VER
 - **Public enums** have explicit values that never change and end with a `…_MAX_ENUM =
   0x7FFFFFFF` member, so any value a C caller passes is valid and the type stays 32 bits wide.
 - **Networking rules:** requests go only to `https://`, or plain `http://` to `localhost`,
-  `127.0.0.1`, or `[::1]` (`is_allowed_url`); certificates are always checked; redirects are never
-  followed; TLS 1.2 or newer; a request's timeout is a total deadline (libcurl's
+  `127.0.0.1`, or `[::1]` (`is_allowed_url`, which also refuses spaces and control characters);
+  certificates are always checked, set explicitly even where it's the default; redirects are never
+  followed; TLS 1.2 or newer; every transport, the game's own included, refuses a response body
+  over `kMaxResponseBytes`; values from the server that end up in waits or request paths are
+  checked before use (link timing, session IDs); a request's timeout is a total deadline (libcurl's
   `CURLOPT_TIMEOUT_MS`; WinHTTP runs asynchronously with the SDK's own deadline, because its
   synchronous timeouts didn't fire reliably in CI). The SDK never links libcurl at build time;
   its declarations are in `src/transport/curl_abi.hpp`, checked against `<curl/curl.h>` by
@@ -180,15 +185,19 @@ the first time:
   50 characters (`feat(sdk): queue unlocks on disk`). Scope with the area changed, or `repo`.
 - Never stage secrets, build output, or local tooling folders.
 - Every user-visible change gets a line under `[Unreleased]` in `CHANGELOG.md`.
-- **ABI changes:** CI's `abi` job warns when the public ABI differs from the newest release. During
-  alpha that's allowed, but a change that can break a game built against that release (a changed
-  struct layout or enum, a removed or changed function) gets a `CHANGELOG.md` line saying so. From
-  1.0 on, the job fails on any such change.
-- **Releasing** (the owner): on a `chore/` branch, move `[Unreleased]` in `CHANGELOG.md` under a
+- **ABI changes:** CI's `abi` job fails when the public ABI changed incompatibly since the newest
+  release. In 1.x only new functions, new enum values (before `…_MAX_ENUM`), and new fields at the
+  end of `rca_config`, `rca_session_options`, and `rca_transport` (read through
+  `has_field`/`has_option`, never past the game's `struct_size`) pass; `.github/abi-check.py`
+  decides what abidiff reports. Never grow a struct the SDK writes into (`rca_event`,
+  `rca_achievement`, ...). An incompatible change needs SDK 2.0.
+- **Releasing** (the owner): on a `chore/` branch, set the version in `CMakeLists.txt` (empty
+  `RCA_VERSION_PRERELEASE`) and move `[Unreleased]` in `CHANGELOG.md` under a
   `[<version>] - <date>` heading, then merge `develop` into `main`. Publish a GitHub release whose
-  tag is `v` plus the version in `CMakeLists.txt` (e.g. `v1.0.0-alpha.1`), targeting `main`,
-  marked as a pre-release while in alpha; `release.yml` refuses a tag that doesn't match and attaches
-  the packages. Afterwards, raise `RCA_VERSION_PRERELEASE` (or the version) on `develop`.
+  tag is `v` plus the version (e.g. `v1.1.0`), targeting `main` and marked as the latest release;
+  `release.yml` refuses a tag that doesn't match and attaches the packages. Afterwards, on
+  `develop`, raise the version to the next minor with `RCA_VERSION_PRERELEASE` set to `dev` (e.g.
+  `1.2.0-dev`).
 
 ## Rules
 

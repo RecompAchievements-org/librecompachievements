@@ -4,6 +4,7 @@
 #include "rca/transport.h"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -38,11 +39,16 @@ struct HttpResponse {
 enum class TransportError : std::uint8_t {
     none,
     invalid_url, // Not HTTPS, and not plain HTTP to this computer
-    network,     // No response: DNS, connection, TLS, or a broken transfer
+    network,     // No response: DNS, connection, TLS, a broken transfer, or one too large
     timeout,
     unsupported, // No HTTP stack available (e.g. libcurl missing)
     out_of_memory,
 };
+
+/** The largest response body a transport accepts; a larger one fails as a network error, so a
+ *  misbehaving server can't use up the game's memory. The platform's answers are far smaller.
+**/
+constexpr std::size_t kMaxResponseBytes = std::size_t{4} * 1024 * 1024;
 
 struct TransportResult {
     TransportError error = TransportError::none;

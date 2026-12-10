@@ -33,7 +33,7 @@ rca_result link_send(void* user_data, const rca_http_request* request,
         transport->body = R"({"deviceCode":"d","userCode":"BDFH-KLMN",)"
                           R"("verificationUri":"https://example.test/link",)"
                           R"("verificationUriComplete":"https://example.test/link?code=BDFH-KLMN",)"
-                          R"("expiresIn":600,"interval":0})";
+                          R"("expiresIn":600,"interval":1})";
         response->status = 201;
     } else {
         transport->body = R"({"playerToken":"rca_pt_x","player":{"username":"hunter"}})";
@@ -61,7 +61,8 @@ rca_config valid_config() {
 }
 
 bool wait_for_event(rca_client* client, rca_event* event) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    // Generous: the link polls after the 1-second interval, on real time.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (std::chrono::steady_clock::now() < deadline) {
         if (rca_poll(client, event) != 0) {
             return true;
@@ -115,13 +116,17 @@ TEST_CASE("rca_client_create refuses missing or malformed settings, and says why
     bad.api_base_url = "http://api.recompachievements.org";
     CHECK(refused(bad));
     bad = valid_config();
+    bad.game_version = "1.0\r\nX-Injected: 1";
+    CHECK(refused(bad));
+    bad = valid_config();
     bad.struct_size = 4;
     CHECK(rca_client_create(&bad, &client) == RCA_ERROR_INVALID_ARGUMENT);
 
-    REQUIRE(logs.lines.size() == 5);
+    REQUIRE(logs.lines.size() == 6);
     CHECK(logs.lines[0].find("game_id") != std::string::npos);
     CHECK(logs.lines[2].find("game_key") != std::string::npos);
     CHECK(logs.lines[4].find("api_base_url") != std::string::npos);
+    CHECK(logs.lines[5].find("game_version") != std::string::npos);
 }
 
 TEST_CASE("a game built with an older, smaller rca_config still works") {
@@ -168,6 +173,27 @@ TEST_CASE("the event loop links a game through a custom transport") {
 
     CHECK(rca_unlink(client) == RCA_OK);
     CHECK(rca_is_linked(client) == 0);
+    rca_client_destroy(client);
+    std::error_code error;
+    std::filesystem::remove_all(folder, error);
+}
+
+TEST_CASE("a custom transport is accepted at its 1.0 size or larger, never smaller") {
+    const std::filesystem::path folder =
+        std::filesystem::temp_directory_path() / ("rca-api-" + rca::random_uuid_v4().value());
+    LinkTransport link;
+    rca_transport transport{sizeof(rca_transport), &link, link_send, nullptr};
+    rca_config config = valid_config();
+    const std::string data_dir = folder.u8string();
+    config.data_dir = data_dir.c_str();
+    config.transport = &transport;
+
+    rca_client* client = nullptr;
+    transport.struct_size = sizeof(rca_transport) - 1;
+    CHECK(rca_client_create(&config, &client) == RCA_ERROR_INVALID_ARGUMENT);
+    CHECK(client == nullptr);
+    transport.struct_size = sizeof(rca_transport) + 16; // A game built with a later, larger one.
+    REQUIRE(rca_client_create(&config, &client) == RCA_OK);
     rca_client_destroy(client);
     std::error_code error;
     std::filesystem::remove_all(folder, error);

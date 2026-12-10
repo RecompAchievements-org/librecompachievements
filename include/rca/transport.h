@@ -57,7 +57,9 @@ typedef struct rca_http_response {
 
 /** @brief A custom transport, passed in rca_config.transport.
  *
- *  A transport must check TLS certificates and must not follow redirects.
+ *  A transport must check TLS certificates and must not follow redirects. A response body far
+ *  larger than the platform ever sends counts as a network failure, so a transport may stop reading
+ *  one and return RCA_ERROR_NETWORK.
 **/
 typedef struct rca_transport {
     size_t struct_size; /**< Set it to sizeof(rca_transport) */

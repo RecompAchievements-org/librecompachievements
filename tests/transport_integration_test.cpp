@@ -74,6 +74,16 @@ TEST_CASE("a body, headers, and the method arrive intact") {
     }
 }
 
+TEST_CASE("a response over the size limit is a network error") {
+    const auto transport = rca::make_builtin_transport();
+    rca::HttpRequest request;
+    request.method = "POST";
+    request.url = server_url() + "/__mock/echo"; // Echoes the body back, plus a little more.
+    request.headers = {{"Content-Type", "application/json"}};
+    request.body = R"({"text":")" + std::string(rca::kMaxResponseBytes, 'x') + R"("})";
+    CHECK(transport->send(request).error == rca::TransportError::network);
+}
+
 TEST_CASE("a signed request is accepted by the mock server") {
     const auto transport = rca::make_builtin_transport();
     const std::string body = std::string(R"({"gameId":")") + kGameId + R"(","deviceName":"CI"})";
