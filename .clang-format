@@ -6,7 +6,7 @@ PointerAlignment: Left
 AllowShortFunctionsOnASingleLine: Empty
 AllowShortIfStatementsOnASingleLine: Never
 AllowShortLoopsOnASingleLine: false
-# Keeps the /** **/ paragraph comment format of RULE-002 as written.
+# Keeps hand-wrapped comments (paragraph blocks, Doxygen lists) as written.
 ReflowComments: false
 IncludeBlocks: Preserve
 SortIncludes: CaseSensitive

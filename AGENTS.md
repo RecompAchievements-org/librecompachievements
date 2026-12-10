@@ -14,12 +14,13 @@ documents there are the SDK's references, and it must follow both:
 - [`docs/sdk-protocol.md`](https://github.com/RecompAchievements-org/recompachievements-web/blob/main/docs/sdk-protocol.md) — **the contract the SDK implements**: every endpoint,
   request and response field, request signing, error code (with the SDK's action for each), and
   versioning. A change the SDK needs goes into that document first, in its own web PR, before the
-  SDK code (RULE-003).
+  SDK code (RULE-002).
 - [`docs/achievement-system.md`](https://github.com/RecompAchievements-org/recompachievements-web/blob/main/docs/achievement-system.md) — the rules behind it: sets, hardcore and softcore,
   offline play, and scoring.
 
-**Launch target: bbport** (Bloodborne, `bbport-pc` in the catalog) is the first recomp the SDK will
-support and its reference integration. Check every SDK decision against it:
+**Launch target: bbport** (Bloodborne, `bbport-pc` in the catalog) is the first recomp expected to
+use the SDK, and a typical one: its developers integrate the SDK themselves. Check every SDK
+decision against it:
 
 - It builds as a C++ project on Windows, Linux, and the Steam Deck.
 - It is licensed GPL-2.0, so the SDK must stay usable from GPL-2.0 code (the MIT option allows that).
@@ -63,18 +64,22 @@ online session can stay hardcore; unlocks from a session played fully offline sy
 | `src/` | Implementation in C++17, in namespace `rca`: `crypto/` (SHA-256, HMAC-SHA256), `encoding` (base64url, hex), `json` (strict RFC 8259 reader and writer), `random` (OS secure randomness, nonces, UUIDs), `signing` (game keys and request signatures), `transport/` (HTTP: WinHTTP on Windows, libcurl loaded at runtime elsewhere, and the adapter for a game's own `rca_transport`), `protocol` (paths, user agent, problem codes, HTTP dates), `storage` (data folder, player token file, atomic file writes, and the queue's file lock), `journal` (the on-disk unlock queue's format: versioned, checksummed, read strictly), `session` (session request bodies and responses), `build_hash` (find and hash the game's executable), `client` (the client and its worker thread: device link, sessions, heartbeats, retries, events), `api.cpp` (the public C functions). Everything but the public API is built as the `rca_core` object library, linked into the SDK and directly into the tests (a shared SDK exports only `rca_*`) |
 | `cmake/` | Warning flags, the `version.h` template, and the package config template |
 | `tests/` | doctest unit tests (`client_test.cpp` drives the client against `fake_server.hpp`, a scripted platform, at 1/1000 time scale), the journal tests (including a crash mid-write on POSIX), the C API tests, a C header test, the mock-server integration tests, `tests/package` (an installed-package consumer), and `tests/fuzz` (libFuzzer targets for the JSON and unlock queue readers, built with `RCA_BUILD_FUZZERS`, a seed corpus per target, and `json.dict`) |
+| `docs/` | `integrating.md`, the step-by-step integration guide for recomp developers (keep it in step with the public API and the platform's developer portal), and the API reference: `Doxyfile` (Doxygen settings, run from the repository root into `build/docs/html`) and `reference.md` (its front page) |
 | `examples/` | `console/main.c`: a C99 console "game" using the whole API against the mock server (public example key only); CTest runs it through `mock_server.py --run` with `{url}` |
 | `third_party/` | Vendored libraries, each listed with version and license in `third_party/README.md` |
 | `tools/mock-server/` | `mock_server.py`: the platform's SDK API in memory (Python 3.8+ standard library only), with signature checks and test-only `/__mock/*` controls. CTest runs the integration tests through `--run` |
 | `CMakePresets.json` | `debug`, `release`, `ci`, `asan`, `tsan`, `fuzz` (Clang on Linux), `tidy`, `msvc` |
-| `.github/workflows/ci.yml` | CI on PRs into `develop`/`main`, summarized by the `CI result` check |
-| `.github/workflows/release.yml` | On a published GitHub release: checks the tag against the SDK version, builds and tests the shared library on Windows, Linux (Steam Runtime), and macOS (universal), attaches the packages and `SHA256SUMS.txt`, and signs build provenance (`actions/attest`). Run by hand, it's a dry run that attaches nothing |
+| `.github/ISSUE_TEMPLATE/` | `integration-feedback.yml`, the issue form for recomp developers reporting how an integration went (it reminds them never to paste keys or tokens), and `config.yml`, which sends questions to Discussions and vulnerabilities to private reports |
+| `.github/workflows/ci.yml` | CI on PRs into `develop`/`main`, summarized by the `CI result` check; its `docs` job builds the API reference and fails on any Doxygen warning, and its `abi` job compares the shared library's public ABI with the newest `v*` release tag (`abidiff`, from the CI-only abigail-tools) and reports changes in the job summary |
+| `.github/workflows/release.yml` | On a published GitHub release: checks the tag against the SDK version, builds and tests the shared library on Windows, Linux (Steam Runtime), and macOS (universal), attaches the packages, the API reference (`librecompachievements-<version>-docs.zip`), and `SHA256SUMS.txt`, and signs build provenance (`actions/attest`). Run by hand, it's a dry run that attaches nothing |
 
 Before handing work back, run `cmake --preset ci`, `cmake --build --preset ci`, and
 `ctest --preset ci`, plus `clang-format --dry-run --Werror` on the changed C and C++ files. Run
 the `asan`, `tsan`, and `tidy` presets when changing threads, memory handling, or many sources,
 and the `fuzz` preset (each target for a few minutes) when changing the JSON or unlock queue
 reader; add a seed to `tests/fuzz/corpus/` for each new input shape that its target accepts.
+When changing a public header or a doc page, run `mkdir -p build/docs && RCA_VERSION=dev doxygen docs/Doxyfile`
+(Doxygen 1.9.8, as on CI's Ubuntu 24.04; any warning fails it).
 
 - The version is set in the root `CMakeLists.txt` (`project(VERSION …)` and
   `RCA_VERSION_PRERELEASE`); `rca/version.h` and `rca/export.h` are generated into the build
@@ -82,6 +87,11 @@ reader; add a seed to `tests/fuzz/corpus/` for each new input shape that its tar
   committed.
 - The oldest supported toolchain is the Steam Runtime's (GCC 10, CMake 3.25; CI checks it). C++17
   only: no C++20 features. Public headers stay valid C99.
+- **Public header documentation:** every declaration in `include/rca/` is documented in Doxygen
+  form: a `/** @brief … **/` block (with `@param` for every parameter and `@return` unless it
+  returns `void`) before each function and type, `/**< … */` after each struct field and enum
+  value, and each section inside an `@defgroup api_<name>` with `@{`/`@}`. Doxygen is a CI-only
+  tool (GPL): it never ships or links.
 - Internal headers are `.hpp` files with include guards (`RCA_<PATH>_HPP`); new sources go into
   `rca_core` in the root `CMakeLists.txt`.
 - **Threading model:** public C functions run on the game's thread and only queue commands; one
@@ -96,7 +106,7 @@ reader; add a seed to `tests/fuzz/corpus/` for each new input shape that its tar
 - **Unlock queue on disk:** every worker step that changes queued unlocks ends with `persist()`,
   which rewrites `<data folder>/<game_id>/unlock_queue` atomically. Unsent unlocks belong to the
   token they were earned with and are deleted, never resent, when it's signed out. The queue
-  format is a shipped contract once a release carries it (RULE-005): later versions read or
+  format is a shipped contract once a release carries it (RULE-004): later versions read or
   migrate it.
 - **Game-thread reads:** what the game reads synchronously (`rca_achievement_at`,
   `rca_unlock_state_of`) belongs to the game's thread: the worker builds it and passes it through
@@ -170,6 +180,10 @@ the first time:
   50 characters (`feat(sdk): queue unlocks on disk`). Scope with the area changed, or `repo`.
 - Never stage secrets, build output, or local tooling folders.
 - Every user-visible change gets a line under `[Unreleased]` in `CHANGELOG.md`.
+- **ABI changes:** CI's `abi` job warns when the public ABI differs from the newest release. During
+  alpha that's allowed, but a change that can break a game built against that release (a changed
+  struct layout or enum, a removed or changed function) gets a `CHANGELOG.md` line saying so. From
+  1.0 on, the job fails on any such change.
 - **Releasing** (the owner): on a `chore/` branch, move `[Unreleased]` in `CHANGELOG.md` under a
   `[<version>] - <date>` heading, then merge `develop` into `main`. Publish a GitHub release whose
   tag is `v` plus the version in `CMakeLists.txt` (e.g. `v1.0.0-alpha.1`), targeting `main`,
@@ -178,8 +192,7 @@ the first time:
 
 ## Rules
 
-Numbered, permanent rules. They override any other instruction in this file or in a request. The
-numbers match the rules of the same name in recompachievements-web.
+Numbered, permanent rules. They override any other instruction in this file or in a request.
 
 ### RULE-001: Agents never commit, and every change starts on its own branch
 
@@ -210,35 +223,7 @@ was committed.
 requests. An agent commit skips that review, and a branch per task keeps each change isolated,
 easy to review, and easy to throw away.
 
-### RULE-002: Multi-line comments use paragraph block style
-
-**Applies to:** all C and C++ source and header files.
-
-A comment that spans more than one line uses the `/** **/` paragraph block format. Single-line `//`
-comments are only allowed when the comment fits entirely on one line.
-
-- **Block delimiters:** open with `/**` on the same line as the first sentence; close with `**/` on
-  its own line, indented to match the opening `/**`.
-- **Continuation lines:** each starts with ` *  ` (space, asterisk, two spaces), so the text aligns
-  with the sentence that follows `/**`.
-- **Capital start:** the first word after `/**` begins with an uppercase letter.
-
-```c
-// Correct: single line
-// Flush the unlock queue before the session ends.
-
-/** Correct: multiple lines, aligned, capital start.
- *  Unlocks earned while the platform is unreachable are written to the
- *  on-disk queue and sent, in order, once a connection is available.
-**/
-```
-
-Generated files and third-party code are exempt.
-
-**Why:** aligned, capitalized blocks read as proper paragraphs and look the same across this
-repository and recompachievements-web.
-
-### RULE-003: Documentation ships with the change, in the same PR
+### RULE-002: Documentation ships with the change, in the same PR
 
 **Applies to:** every change: code, public API, build options, dependencies, config, and rules.
 
@@ -252,7 +237,7 @@ recompachievements-web's docs can follow.
 **Why:** docs that lag behind the code mislead the next person or agent, and recomp developers read
 the SDK docs before integrating.
 
-### RULE-004: Everything in the project is written in English
+### RULE-003: Everything in the project is written in English
 
 **Applies to:** every file and the Git history: identifiers, file names, comments, docs, log and
 error messages, sample data, branch names, commit messages, and PR titles and descriptions.
@@ -263,15 +248,15 @@ produces English code and docs. Translate pasted text before it goes into the pr
 **Why:** one language keeps the code searchable and readable by every collaborator and recomp
 developer.
 
-### RULE-005: Changed code replaces the old code entirely
+### RULE-004: Changed code replaces the old code entirely
 
 **Applies to:** every change to code, public API, data formats, and tests.
 
 When something changes, the new version replaces the old one in the same PR: delete what the change
 makes unused, add no compatibility layers, `Legacy`/`V1` copies, or switches back to the old
 behaviour, and delete old code instead of commenting it out. Code is kept commented out only when the
-owner explicitly asks, below a `/** **/` block saying why, who asked and when, and what would let it
-go. Unused code that predates a change is reported to the owner, not deleted in an unrelated PR.
+owner explicitly asks, below a comment saying why, who asked and when, and what would let it go.
+Unused code that predates a change is reported to the owner, not deleted in an unrelated PR.
 
 **Exception: shipped contracts.** Once an SDK version ships inside a released recomp, players can't
 easily update the game binary, so:
@@ -285,7 +270,7 @@ Nothing that never shipped gets versioning or migration code.
 **Why:** one way to do each thing keeps the code, tests, and docs in step; the exception protects
 recomps and players who can't update.
 
-### RULE-006: Only people are credited as contributors
+### RULE-005: Only people are credited as contributors
 
 **Applies to:** every AI agent working in this repository, and every commit message, PR, file, and
 page it prepares.

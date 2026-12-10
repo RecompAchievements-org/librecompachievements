@@ -1,0 +1,117 @@
+name: Integration feedback
+description: Tell us how integrating the SDK into your recomp went, what worked and what didn't.
+title: "[Integration] "
+labels: ["integration feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying the SDK in your recomp! Everything helps: a bug, a confusing step in the
+        [integration guide](https://github.com/RecompAchievements-org/librecompachievements/blob/main/docs/integrating.md),
+        or something that just worked.
+
+        **Never paste secrets here.** Leave out your game key (`rca_gk_…`), player tokens
+        (`rca_pt_…`), and the files in the SDK's data folder. The SDK's log lines never contain
+        them, so logs are safe to share. Security problems go through
+        [SECURITY.md](https://github.com/RecompAchievements-org/librecompachievements/blob/main/SECURITY.md),
+        not issues.
+
+  - type: input
+    id: recomp
+    attributes:
+      label: Recomp
+      description: Its name, and a link to its repository or page if it's public.
+      placeholder: "My Game Recomp: https://github.com/..."
+    validations:
+      required: true
+
+  - type: input
+    id: sdk-version
+    attributes:
+      label: SDK version
+      description: What `rca_version()` returns, or the commit you built from.
+      placeholder: "1.0.0-alpha.2"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: added-with
+    attributes:
+      label: How you added the SDK
+      options:
+        - From source (FetchContent, add_subdirectory, or a submodule)
+        - Prebuilt package from a release
+        - Other (say how below)
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: systems
+    attributes:
+      label: Systems you tried it on
+      options:
+        - label: Windows
+        - label: Linux
+        - label: Steam Deck
+        - label: macOS
+        - label: Other (say which below)
+
+  - type: dropdown
+    id: stage
+    attributes:
+      label: How far you got
+      description: The furthest step that worked.
+      options:
+        - The SDK builds and links into the game
+        - A player can link their account
+        - Sessions start (RCA_EVENT_SESSION_STARTED)
+        - Unlocks reach the platform (RCA_EVENT_UNLOCK_RESULT)
+        - It ships in a release of the recomp
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: What it talked to
+      options:
+        - The live platform (recompachievements.org)
+        - A local copy of the platform
+        - The SDK's mock server
+    validations:
+      required: true
+
+  - type: textarea
+    id: worked
+    attributes:
+      label: What worked well
+      description: So we keep it that way.
+
+  - type: textarea
+    id: problems
+    attributes:
+      label: What didn't work, or was hard
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: docs
+    attributes:
+      label: Docs
+      description: Anything missing, wrong, or unclear in the integration guide or the API reference.
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: The SDK's log lines around the problem (set `log_level` to `RCA_LOG_DEBUG` for more).
+      render: text
+
+  - type: checkboxes
+    id: no-secrets
+    attributes:
+      label: Before you send it
+      options:
+        - label: This issue contains no game key, player token, or other secret.
+          required: true
