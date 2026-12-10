@@ -332,6 +332,9 @@ class WinHttpTransport final : public Transport {
                 break;
             }
             const std::size_t offset = result.response.body.size();
+            if (available > kMaxResponseBytes - offset) {
+                return {TransportError::network, {}};
+            }
             result.response.body.resize(offset + available);
             error = request_handle.wait(
                 WinHttpReadData(handle, result.response.body.data() + offset, available, nullptr),

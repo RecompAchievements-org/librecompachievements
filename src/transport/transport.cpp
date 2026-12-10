@@ -77,16 +77,20 @@ class CustomTransport final : public Transport {
         }
 
         TransportResult converted;
-        converted.response.status = c_response.status;
-        for (std::size_t i = 0; i < c_response.header_count; ++i) {
-            const rca_http_header& header = c_response.headers[i];
-            if (header.name != nullptr && header.value != nullptr) {
-                converted.response.headers.push_back({header.name, header.value});
+        if (c_response.body_size > kMaxResponseBytes) {
+            converted.error = TransportError::network;
+        } else {
+            converted.response.status = c_response.status;
+            for (std::size_t i = 0; i < c_response.header_count; ++i) {
+                const rca_http_header& header = c_response.headers[i];
+                if (header.name != nullptr && header.value != nullptr) {
+                    converted.response.headers.push_back({header.name, header.value});
+                }
             }
-        }
-        if (c_response.body != nullptr) {
-            converted.response.body.assign(reinterpret_cast<const char*>(c_response.body),
-                                           c_response.body_size);
+            if (c_response.body != nullptr) {
+                converted.response.body.assign(reinterpret_cast<const char*>(c_response.body),
+                                               c_response.body_size);
+            }
         }
         if (transport_.free_response != nullptr) {
             transport_.free_response(transport_.user_data, &c_response);
@@ -118,6 +122,12 @@ std::optional<std::string_view> HttpResponse::header(std::string_view name) cons
 bool is_allowed_url(std::string_view url) {
     constexpr std::string_view kHttps = "https://";
     constexpr std::string_view kHttp = "http://";
+    if (std::any_of(url.begin(), url.end(), [](char character) {
+            const auto byte = static_cast<unsigned char>(character);
+            return byte <= 0x20 || byte == 0x7F; // Spaces and control characters, e.g. line breaks.
+        })) {
+        return false;
+    }
     const bool https = starts_with_ignoring_case(url, kHttps);
     if (!https && !starts_with_ignoring_case(url, kHttp)) {
         return false;

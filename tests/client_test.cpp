@@ -9,6 +9,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -222,6 +223,18 @@ TEST_CASE("each way a link can end gives its failure reason") {
          RCA_LINK_FAILURE_ERROR},
         {"unknown game", {FakeServer::problem(404, "unknown_game")}, {}, RCA_LINK_FAILURE_ERROR},
         {"malformed", {FakeServer::json(201, R"({"userCode":"X"})")}, {}, RCA_LINK_FAILURE_ERROR},
+        {"no wait between polls",
+         {FakeServer::json(201, R"({"deviceCode":"d","userCode":"BDFH-KLMN",)"
+                                R"("verificationUri":"https://example.test/link",)"
+                                R"("expiresIn":600,"interval":0})")},
+         {},
+         RCA_LINK_FAILURE_ERROR},
+        {"code valid for ages",
+         {FakeServer::json(201, R"({"deviceCode":"d","userCode":"BDFH-KLMN",)"
+                                R"("verificationUri":"https://example.test/link",)"
+                                R"("expiresIn":9223372036854775807,"interval":5})")},
+         {},
+         RCA_LINK_FAILURE_ERROR},
     };
     for (const Case& test : cases) {
         CAPTURE(test.name);
@@ -696,11 +709,12 @@ Reply unlock_reply(const std::string& name, const std::string& result, const std
 }
 
 // A linked client whose session has started (heartbeats answered), ready for unlocks.
-std::unique_ptr<rca::Client> started_client(FakeServer& server, const TemporaryFolder& folder) {
+std::unique_ptr<rca::Client> started_client(FakeServer& server, const TemporaryFolder& folder,
+                                            Captured* captured = nullptr) {
     server.on(kSessions, {FakeServer::json(201, kSessionStarted)});
     server.on("POST " + kSessionPath + "/heartbeat", {Reply{204, {}, {}, {}}});
     server.on("POST " + kSessionPath + "/end", {Reply{204, {}, {}, {}}});
-    auto client = make_linked_client(server, folder);
+    auto client = make_linked_client(server, folder, captured);
     REQUIRE(client->session_start(sample_state(), std::nullopt) == RCA_OK);
     REQUIRE(next_event_of(*client, RCA_EVENT_SESSION_STARTED).has_value());
     return client;
@@ -761,6 +775,25 @@ TEST_CASE("an unlock is sent with when it was earned, and its result updates the
     CHECK(requests_to(server, kUnlocks).size() == 1);
 
     CHECK(client->unlock("NOT_IN_THE_SET") == RCA_ERROR_UNKNOWN_ACHIEVEMENT);
+}
+
+TEST_CASE("an exception on the worker is logged, and the unlock is still delivered") {
+    FakeServer server;
+    server.on(kUnlocks,
+              {FakeServer::exception(), unlock_reply("TEST_ONE", "unlocked", "hardcore")});
+    TemporaryFolder folder;
+    Captured captured;
+    auto client = started_client(server, folder, &captured);
+
+    REQUIRE(client->unlock("TEST_ONE") == RCA_OK);
+    const std::optional<rca_event> result = next_event_of(*client, RCA_EVENT_UNLOCK_RESULT);
+    REQUIRE(result.has_value());
+    CHECK(result->data.unlock_result.outcome == RCA_UNLOCK_OUTCOME_UNLOCKED);
+    CHECK(requests_to(server, kUnlocks).size() == 2);
+    CAPTURE(captured.logs.size());
+    CHECK(std::any_of(captured.logs.begin(), captured.logs.end(), [](const std::string& line) {
+        return line == "internal error, continuing: the transport failed";
+    }));
 }
 
 TEST_CASE("a softcore unlock is sent again in a hardcore session, to upgrade it") {

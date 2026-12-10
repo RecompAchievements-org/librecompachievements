@@ -38,7 +38,9 @@ inline constexpr Option kHeaderData = kOptionObjectPoint + 29;
 inline constexpr Option kSslVersion = kOptionLong + 32;
 inline constexpr Option kCustomRequest = kOptionObjectPoint + 36;
 inline constexpr Option kFollowLocation = kOptionLong + 52;
+inline constexpr Option kSslVerifyPeer = kOptionLong + 64;
 inline constexpr Option kHeaderFunction = kOptionFunctionPoint + 79;
+inline constexpr Option kSslVerifyHost = kOptionLong + 81;
 inline constexpr Option kNoSignal = kOptionLong + 99;
 inline constexpr Option kPostFieldSizeLarge = kOptionOffT + 120;
 inline constexpr Option kTimeoutMs = kOptionLong + 155;
@@ -48,6 +50,7 @@ inline constexpr Option kProtocols = kOptionLong + 181;
 
 inline constexpr long kProtocolsHttpAndHttps = 3; // CURLPROTO_HTTP | CURLPROTO_HTTPS
 inline constexpr long kSslVersionTls12 = 6;       // CURL_SSLVERSION_TLSv1_2: TLS 1.2 or newer
+inline constexpr long kSslVerifyHostName = 2;     // The certificate must name the host
 
 inline constexpr Info kInfoLong = 0x200000;
 inline constexpr Info kInfoResponseCode = kInfoLong + 2;

@@ -99,9 +99,13 @@ typedef void (*rca_log_callback)(void* user_data, rca_log_level level, const cha
 typedef struct rca_config {
     size_t struct_size; /**< Set by rca_config_init() */
 
-    const char* game_id;      /**< Required: the game's ID from the platform (a UUID) */
-    const char* game_key;     /**< Required: the game's key ("rca_gk_..."); never commit it */
-    const char* game_version; /**< The game's own version, e.g. "1.09.3"; sent for diagnostics */
+    const char* game_id;  /**< Required: the game's ID from the platform (a UUID) */
+    const char* game_key; /**< Required: the game's key ("rca_gk_..."); never commit it */
+
+    /** The game's own version, e.g. "1.09.3"; sent for diagnostics. It must not contain control
+     *  characters such as line breaks.
+    **/
+    const char* game_version;
 
     /** Optional: the platform's address, for development and tests. NULL means
      *  https://api.recompachievements.org. Must be HTTPS, or plain HTTP to this computer.

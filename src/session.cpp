@@ -284,7 +284,8 @@ std::optional<Started> parse_started(std::string_view body) {
         hardcore_value != nullptr ? hardcore_value->as_bool() : std::nullopt;
     const json::Value* player = response->find("player");
     const std::string* username = player != nullptr ? string_field(*player, "username") : nullptr;
-    if (session_id == nullptr || session_id->empty() || !hardcore || username == nullptr) {
+    if (session_id == nullptr || !protocol::is_uuid(*session_id) || !hardcore ||
+        username == nullptr) {
         return std::nullopt;
     }
     Started started;

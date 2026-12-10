@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,6 +25,7 @@ class FakeServer {
         std::string body;
         std::vector<rca::HttpHeader> headers;
         rca::TransportError error = rca::TransportError::none;
+        bool throws = false; // The transport throws instead of answering, as a game's own might.
     };
 
     static Reply json(int status, std::string body) {
@@ -37,6 +39,9 @@ class FakeServer {
     }
     static Reply failure(rca::TransportError error) {
         return {0, {}, {}, error};
+    }
+    static Reply exception() {
+        return {0, {}, {}, {}, true};
     }
 
     void on(const std::string& route, std::vector<Reply> replies) {
@@ -100,6 +105,9 @@ class FakeServer {
             std::size_t& index = state_->served[route];
             const Reply& reply = found->second[std::min(index, found->second.size() - 1)];
             ++index;
+            if (reply.throws) {
+                throw std::runtime_error("the transport failed");
+            }
             if (reply.error != rca::TransportError::none) {
                 return {reply.error, {}};
             }

@@ -8,6 +8,21 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
 
 ## [Unreleased]
 
+### Fixed
+
+- An exception on the SDK's thread (running out of memory, or one thrown by a game's own
+  transport) no longer ends the game: it's logged and the SDK carries on.
+- A response far larger than the platform sends now fails as a network error instead of using up
+  memory, for the built-in transports and a game's own.
+- Link answers with an impossible polling interval or code lifetime, and session answers whose
+  session ID isn't a UUID, are refused as malformed.
+- libcurl's certificate checks are now set explicitly instead of relying on its defaults.
+
+### Changed
+
+- `rca_client_create` refuses a `game_version` containing control characters such as line breaks
+  (it's sent in a header), and URLs with spaces or control characters are never requested.
+
 ## [1.0.0-alpha.3] - 2026-12-09
 
 Ready for integrators: a step-by-step integration guide, a browsable API reference attached to

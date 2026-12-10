@@ -96,7 +96,9 @@ When changing a public header or a doc page, run `mkdir -p build/docs && RCA_VER
   `rca_core` in the root `CMakeLists.txt`.
 - **Threading model:** public C functions run on the game's thread and only queue commands; one
   worker thread per client does all networking and queues events and log lines, which
-  `rca_poll()` hands to the game. Never call the game's callbacks from the worker.
+  `rca_poll()` hands to the game. Never call the game's callbacks from the worker. Each worker
+  step runs through `guarded`: an exception (out of memory, or one from the game's own transport)
+  is logged and the worker rests briefly, so nothing on the worker can end the game.
 - **Session order and tokens:** unlocks earned before the platform accepts a session go into its
   pending segment (`Session::before`), sent later as an offline session; after acceptance, unlocks
   and toggle/mod updates go through one ordered outbox (`Session::accepted.items`), each update
@@ -117,8 +119,11 @@ When changing a public header or a doc page, run `mkdir -p build/docs && RCA_VER
 - **Public enums** have explicit values that never change and end with a `…_MAX_ENUM =
   0x7FFFFFFF` member, so any value a C caller passes is valid and the type stays 32 bits wide.
 - **Networking rules:** requests go only to `https://`, or plain `http://` to `localhost`,
-  `127.0.0.1`, or `[::1]` (`is_allowed_url`); certificates are always checked; redirects are never
-  followed; TLS 1.2 or newer; a request's timeout is a total deadline (libcurl's
+  `127.0.0.1`, or `[::1]` (`is_allowed_url`, which also refuses spaces and control characters);
+  certificates are always checked, set explicitly even where it's the default; redirects are never
+  followed; TLS 1.2 or newer; every transport, the game's own included, refuses a response body
+  over `kMaxResponseBytes`; values from the server that end up in waits or request paths are
+  checked before use (link timing, session IDs); a request's timeout is a total deadline (libcurl's
   `CURLOPT_TIMEOUT_MS`; WinHTTP runs asynchronously with the SDK's own deadline, because its
   synchronous timeouts didn't fire reliably in CI). The SDK never links libcurl at build time;
   its declarations are in `src/transport/curl_abi.hpp`, checked against `<curl/curl.h>` by

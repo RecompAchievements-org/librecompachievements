@@ -67,13 +67,17 @@ TEST_CASE("a session response from the spec reads into the game's view") {
 }
 
 TEST_CASE("malformed session responses are refused, and odd intervals fall back") {
+    // A session ID that isn't a UUID would end up in request paths.
+    CHECK_FALSE(parse_started(
+        R"({"sessionId":"../link/start","hardcore":true,"player":{"username":"u"},"sets":[]})"));
     CHECK_FALSE(parse_started("{}").has_value());
     CHECK_FALSE(parse_started("not json").has_value());
-    CHECK_FALSE(parse_started(R"({"sessionId":"s","hardcore":true,"player":{"username":"u"}})"));
     CHECK_FALSE(parse_started(
-        R"({"sessionId":"s","hardcore":true,"player":{"username":"u"},"sets":[{"kind":"core","achievements":[{"apiKeyName":"A"}]}]})"));
+        R"({"sessionId":"0193f1a2-7c4e-7b3d-9a51-2e8f6c0d4b17","hardcore":true,"player":{"username":"u"}})"));
+    CHECK_FALSE(parse_started(
+        R"({"sessionId":"0193f1a2-7c4e-7b3d-9a51-2e8f6c0d4b17","hardcore":true,"player":{"username":"u"},"sets":[{"kind":"core","achievements":[{"apiKeyName":"A"}]}]})"));
     const auto started = parse_started(
-        R"({"sessionId":"s","hardcore":true,"heartbeatInterval":0,"player":{"username":"u"},"sets":[]})");
+        R"({"sessionId":"0193f1a2-7c4e-7b3d-9a51-2e8f6c0d4b17","hardcore":true,"heartbeatInterval":0,"player":{"username":"u"},"sets":[]})");
     REQUIRE(started.has_value());
     CHECK(started->heartbeat_interval == std::chrono::seconds(45));
     CHECK(started->softcore_reasons == 0);
