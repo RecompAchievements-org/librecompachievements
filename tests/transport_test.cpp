@@ -25,6 +25,9 @@ TEST_CASE("only HTTPS, or plain HTTP to this computer, is allowed") {
     CHECK_FALSE(rca::is_allowed_url("https://:443/"));
     CHECK_FALSE(rca::is_allowed_url("http://[::1/"));
     CHECK_FALSE(rca::is_allowed_url(""));
+    CHECK_FALSE(rca::is_allowed_url("https://example.com/a b"));
+    CHECK_FALSE(rca::is_allowed_url("https://example.com/\r\nX-Injected: 1"));
+    CHECK_FALSE(rca::is_allowed_url("http://localhost/\x7f"));
 }
 
 TEST_CASE("response headers are found without regard to case") {
@@ -45,6 +48,7 @@ struct FakeTransport {
     std::string body;
     unsigned int timeout_ms = 0;
     int freed = 0;
+    std::string large_body; // Answered instead of kResponseBody when set.
 };
 
 const rca_http_header kResponseHeaders[] = {{"Date", "Sun, 29 Nov 2026 18:00:00 GMT"}};
@@ -67,8 +71,13 @@ rca_result fake_send(void* user_data, const rca_http_request* request,
     response->status = 201;
     response->headers = kResponseHeaders;
     response->header_count = 1;
-    response->body = reinterpret_cast<const unsigned char*>(kResponseBody);
-    response->body_size = sizeof(kResponseBody) - 1;
+    if (fake->large_body.empty()) {
+        response->body = reinterpret_cast<const unsigned char*>(kResponseBody);
+        response->body_size = sizeof(kResponseBody) - 1;
+    } else {
+        response->body = reinterpret_cast<const unsigned char*>(fake->large_body.data());
+        response->body_size = fake->large_body.size();
+    }
     return RCA_OK;
 }
 
@@ -119,6 +128,21 @@ TEST_CASE("custom transport failures map to transport errors and nothing is free
     fake.result = RCA_ERROR_OUT_OF_MEMORY;
     CHECK(adapter->send(sample_request()).error == rca::TransportError::out_of_memory);
     CHECK(fake.freed == 0);
+}
+
+TEST_CASE("a custom transport's response over the size limit is a network error, still freed") {
+    FakeTransport fake;
+    const rca_transport transport{sizeof(rca_transport), &fake, fake_send, fake_free};
+    const auto adapter = rca::make_custom_transport(transport);
+
+    fake.large_body.assign(rca::kMaxResponseBytes, 'x');
+    const rca::TransportResult largest = adapter->send(sample_request());
+    REQUIRE(largest.ok());
+    CHECK(largest.response.body.size() == rca::kMaxResponseBytes);
+
+    fake.large_body.push_back('x');
+    CHECK(adapter->send(sample_request()).error == rca::TransportError::network);
+    CHECK(fake.freed == 2);
 }
 
 TEST_CASE("a custom transport is never handed a URL the SDK doesn't allow") {

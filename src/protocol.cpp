@@ -69,7 +69,7 @@ std::string user_agent(std::string_view game_id, std::string_view game_version) 
     return agent;
 }
 
-bool is_valid_game_id(std::string_view text) {
+bool is_uuid(std::string_view text) {
     if (text.size() != 36) {
         return false;
     }

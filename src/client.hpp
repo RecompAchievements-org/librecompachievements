@@ -235,6 +235,10 @@ class Client {
     [[nodiscard]] std::string current_token();
     [[nodiscard]] const std::string& build_hash();
     void run();
+    /** Runs one worker step. An exception it throws (out of memory, or one from the game's own
+     *  transport) is logged instead of ending the game; false when that happened.
+    **/
+    template <typename Step> bool guarded(const Step& step) noexcept;
     void handle(const Command& command);
     void start_link(const std::string& device_name);
     void poll_link();

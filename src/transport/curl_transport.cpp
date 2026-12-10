@@ -82,6 +82,9 @@ struct Transfer {
 // NOLINTNEXTLINE(misc-const-correctness): the signature must match curl's callback type.
 std::size_t write_body(char* data, std::size_t size, std::size_t count, void* user_data) {
     auto* transfer = static_cast<Transfer*>(user_data);
+    if (size * count > kMaxResponseBytes - transfer->response.body.size()) {
+        return 0; // Too large: stops the transfer, which then fails as a network error.
+    }
     try {
         transfer->response.body.append(data, size * count);
     } catch (const std::bad_alloc&) {
@@ -154,6 +157,9 @@ class CurlTransport final : public Transport {
         api_.easy_setopt(handle, curl::kFollowLocation, 0L);
         api_.easy_setopt(handle, curl::kProtocols, curl::kProtocolsHttpAndHttps);
         api_.easy_setopt(handle, curl::kSslVersion, curl::kSslVersionTls12);
+        // libcurl's defaults already check certificates; set them anyway, never relying on a build.
+        api_.easy_setopt(handle, curl::kSslVerifyPeer, 1L);
+        api_.easy_setopt(handle, curl::kSslVerifyHost, curl::kSslVerifyHostName);
         api_.easy_setopt(handle, curl::kTimeoutMs, timeout_ms);
         api_.easy_setopt(handle, curl::kConnectTimeoutMs, timeout_ms);
         api_.easy_setopt(handle, curl::kNoProxy, "localhost,127.0.0.1,::1");
