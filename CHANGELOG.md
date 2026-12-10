@@ -3,10 +3,23 @@
 All notable changes to librecompachievements are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
-follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versions
-(`1.0.0-alpha.N`) may change the API between releases.
+follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). From 1.0.0, every 1.x release
+keeps games built against an earlier one working; the alpha versions (`1.0.0-alpha.N`) could change
+the API between releases.
 
 ## [Unreleased]
+
+## [1.0.0] - 2026-12-10
+
+The first stable release. From now on every 1.x release keeps games built against an earlier one
+working: the C API and ABI change only compatibly, later versions read the unlock queue that
+earlier ones wrote, and the platform API it calls (`/api/sdk/v1`) stays served. Games built
+against the alpha versions keep working too: the API and the unlock queue format are unchanged
+since alpha.2, and their unlocks are kept.
+
+### Added
+
+- A Stability section in the README: what every 1.x release promises.
 
 ### Fixed
 
@@ -22,6 +35,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Alpha versio
 
 - `rca_client_create` refuses a `game_version` containing control characters such as line breaks
   (it's sent in a header), and URLs with spaces or control characters are never requested.
+- A custom `rca_transport` is accepted at its 1.0 size or larger, so a later 1.x can add fields to
+  it without refusing games built against 1.0.
+- CI's ABI check now fails on any change that could break games built against the latest release;
+  new functions, new enum values, and fields added at the end of the structs the game sizes with
+  `struct_size` still pass.
 
 ## [1.0.0-alpha.3] - 2026-12-09
 
@@ -110,7 +128,8 @@ started without a connection can't play a fully offline session yet. Both come w
 - CI on Linux (GCC and Clang), the Steam Runtime, macOS, and Windows, with sanitizers, clang-tidy,
   and clang-format checks.
 
-[Unreleased]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.3...HEAD
+[Unreleased]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.3...v1.0.0
 [1.0.0-alpha.3]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.2...v1.0.0-alpha.3
 [1.0.0-alpha.2]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.1...v1.0.0-alpha.2
 [1.0.0-alpha.1]: https://github.com/RecompAchievements-org/librecompachievements/releases/tag/v1.0.0-alpha.1

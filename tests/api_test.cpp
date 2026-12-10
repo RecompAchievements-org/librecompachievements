@@ -178,6 +178,27 @@ TEST_CASE("the event loop links a game through a custom transport") {
     std::filesystem::remove_all(folder, error);
 }
 
+TEST_CASE("a custom transport is accepted at its 1.0 size or larger, never smaller") {
+    const std::filesystem::path folder =
+        std::filesystem::temp_directory_path() / ("rca-api-" + rca::random_uuid_v4().value());
+    LinkTransport link;
+    rca_transport transport{sizeof(rca_transport), &link, link_send, nullptr};
+    rca_config config = valid_config();
+    const std::string data_dir = folder.u8string();
+    config.data_dir = data_dir.c_str();
+    config.transport = &transport;
+
+    rca_client* client = nullptr;
+    transport.struct_size = sizeof(rca_transport) - 1;
+    CHECK(rca_client_create(&config, &client) == RCA_ERROR_INVALID_ARGUMENT);
+    CHECK(client == nullptr);
+    transport.struct_size = sizeof(rca_transport) + 16; // A game built with a later, larger one.
+    REQUIRE(rca_client_create(&config, &client) == RCA_OK);
+    rca_client_destroy(client);
+    std::error_code error;
+    std::filesystem::remove_all(folder, error);
+}
+
 TEST_CASE("the C API tolerates NULL handles") {
     rca_event event{};
     CHECK(rca_poll(nullptr, &event) == 0);

@@ -56,4 +56,5 @@ you own.
 
 ## Supported versions
 
-The SDK is in alpha; only the latest version on `main` receives security fixes.
+Security fixes go into the latest 1.x release. Every 1.x release keeps games built against an
+earlier one working, so updating to it is the fix.

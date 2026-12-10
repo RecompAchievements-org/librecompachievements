@@ -30,7 +30,7 @@ body:
     attributes:
       label: SDK version
       description: What `rca_version()` returns, or the commit you built from.
-      placeholder: "1.0.0-alpha.2"
+      placeholder: "1.0.0"
     validations:
       required: true
 

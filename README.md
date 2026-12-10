@@ -3,10 +3,11 @@
 C/C++ client SDK for [RecompAchievements](https://recompachievements.org/): achievement tracking
 for native static recompilations.
 
-> 🚧 **Status: alpha, heading to Alpha v1.0.** Linking a player's account, sessions (achievements,
-> hardcore status, presence, co-op parties), and unlocks work against the live platform API
+> **Status: stable (1.x).** Linking a player's account, sessions (achievements, hardcore status,
+> presence, co-op parties), and unlocks work against the live platform API
 > (`https://api.recompachievements.org`, the default). Unsent unlocks are kept on disk and synced
-> when the game runs again, so offline play works too. The API may change during the alpha.
+> when the game runs again, so offline play works too. Every 1.x release keeps games built against
+> an earlier one working: see [Stability](#stability).
 
 The SDK is written in C++17 and exposes a plain C API (`include/rca/rca.h`), so any C or C++
 recomp can use it. It builds on Windows, Linux (including the Steam Deck), and macOS. It talks to
@@ -125,6 +126,22 @@ The API is documented in [`include/rca/rca.h`](include/rca/rca.h) (browsable in 
 reference zip attached to each release), and [`examples/console/main.c`](examples/console/main.c)
 uses all of it.
 
+## Stability
+
+From 1.0.0 the SDK follows [Semantic Versioning](https://semver.org/), and every 1.x release keeps
+games built against an earlier 1.x release working, so a recomp can update the SDK (or ship a
+newer shared library) without changing its code:
+
+- **The C API and ABI** change only compatibly: new functions, new enum values, and new fields at
+  the end of the structs the game fills in and sizes with `struct_size` (`rca_config`,
+  `rca_session_options`, `rca_transport`). CI checks every change against the latest release. Games
+  should ignore event types and other enum values they don't handle, since later versions add some.
+- **The unlock queue on disk** written by any 1.x release is read by later ones, so unlocks not yet
+  sent survive an update.
+- **The platform API** the SDK calls (`/api/sdk/v1`) stays served for released SDKs.
+
+A change that would break any of these needs SDK 2.0.
+
 ## Repository structure
 
 ```
@@ -146,11 +163,10 @@ Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 ## Contributing
 
-The project is in its early stages. Issues and ideas are welcome; please open an issue to discuss
-larger changes before a pull request. Write code, comments, docs, and commit messages in English,
-and update any documentation your change affects in the same pull request. CI also compares the
-library's ABI with the newest release, so a change that would break games built against it is
-caught. AI-assisted contributions should follow [`AGENTS.md`](AGENTS.md).
+Issues and ideas are welcome; please open an issue to discuss larger changes before a pull
+request. Write code, comments, docs, and commit messages in English, and update any documentation
+your change affects in the same pull request. CI also compares the library's ABI with the newest
+release and fails a change that would break games built against it (see [Stability](#stability)). AI-assisted contributions should follow [`AGENTS.md`](AGENTS.md).
 
 Integrated the SDK into a recomp? Tell us how it went with the
 [integration feedback](https://github.com/RecompAchievements-org/librecompachievements/issues/new?template=integration-feedback.yml)

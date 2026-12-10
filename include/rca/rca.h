@@ -307,7 +307,7 @@ typedef struct rca_event {
  *  @code
  *  rca_event event;
  *  while (rca_poll(client, &event)) {
- *      // Handle event.type
+ *      // Handle event.type; ignore types the game doesn't know (later versions add some)
  *  }
  *  @endcode
  *  @param client The client.

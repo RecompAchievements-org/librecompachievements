@@ -7,7 +7,7 @@ project(librecompachievements
     LANGUAGES C CXX)
 
 # Pre-release label of the version being built; empty for a final release.
-set(RCA_VERSION_PRERELEASE "alpha.3")
+set(RCA_VERSION_PRERELEASE "")
 if(RCA_VERSION_PRERELEASE)
     set(RCA_VERSION_STRING "${PROJECT_VERSION}-${RCA_VERSION_PRERELEASE}")
 else()
