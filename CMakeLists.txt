@@ -1,13 +1,13 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(librecompachievements
-    VERSION 1.0.0
+    VERSION 1.1.0
     DESCRIPTION "C/C++ client SDK for RecompAchievements"
     HOMEPAGE_URL "https://recompachievements.org/"
     LANGUAGES C CXX)
 
 # Pre-release label of the version being built; empty for a final release.
-set(RCA_VERSION_PRERELEASE "")
+set(RCA_VERSION_PRERELEASE "dev")
 if(RCA_VERSION_PRERELEASE)
     set(RCA_VERSION_STRING "${PROJECT_VERSION}-${RCA_VERSION_PRERELEASE}")
 else()

@@ -1,5 +1,12 @@
 # librecompachievements
 
+[![Latest Release](https://img.shields.io/github/v/release/RecompAchievements-org/librecompachievements.svg?color=8a2be2)](https://github.com/RecompAchievements-org/librecompachievements/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/RecompAchievements-org/librecompachievements/ci.yml.svg?branch=develop&label=CI)](https://github.com/RecompAchievements-org/librecompachievements/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-d73a49.svg)](#license)
+[![Platform: Windows | Linux | Steam Deck | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Steam%20Deck%20%7C%20macOS-blue.svg)](docs/integrating.md)
+[![API: C99 | C++17](https://img.shields.io/badge/API-C99%20%7C%20C%2B%2B17-555.svg)](include/rca/rca.h)
+[![Discord](https://img.shields.io/badge/chat-Discord-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/8pYJtzvN5j)
+
 C/C++ client SDK for [RecompAchievements](https://recompachievements.org/): achievement tracking
 for native static recompilations.
 
