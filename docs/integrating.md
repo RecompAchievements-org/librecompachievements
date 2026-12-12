@@ -37,9 +37,10 @@ In the portal:
   builds can earn hardcore unlocks.
 - **Toggles and mods:** classify every option the game reports as an assist or allowed (an option
   that's on but not classified counts as an assist), and list the mods allowed in hardcore.
-- **Presence:** the line shown on a player's profile while they play, such as "Exploring
-  {area}", is a template the game fills in with `rca_presence_set()`. The portal can't edit
-  presence templates yet: send your keys and their text to contact@recompachievements.org.
+- **Presence:** the line shown on a player's profile and the home page while they play, such as
+  "Exploring {area}", is a template the game fills in with `rca_presence_set()`. Write one per
+  key in the portal's Presence section, in English (required), Spanish, and Portuguese; a key
+  without a template, or a missing value, shows "Playing <game>".
 
 ## 2. Adding the SDK to your build
 
