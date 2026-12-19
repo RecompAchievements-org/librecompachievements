@@ -311,3 +311,30 @@ TEST_CASE("an unlock sent through an outage in an online session arrives hardcor
     std::error_code error;
     std::filesystem::remove_all(std::filesystem::u8path(folder), error);
 }
+
+TEST_CASE("finishing the game in hardcore reports its medals, up to Platinum") {
+    const std::string folder = linked_folder();
+    rca_client* client = create_client(server_url(), folder);
+    rca_session_options options;
+    rca_session_options_init(&options);
+    REQUIRE(rca_session_start(client, &options) == RCA_OK);
+    wait_for_event(client, RCA_EVENT_SESSION_STARTED);
+
+    // Earlier tests may have earned a lower medal for the same mock player, never Platinum.
+    for (const char* name : {"TEST_GUARDIAN", "TEST_ENDING", "TEST_FIRST_STEP"}) {
+        REQUIRE(rca_unlock(client, name) == RCA_OK);
+    }
+    // Each medal reported is higher than the last; the last unlock completes Platinum.
+    int tier = 0;
+    std::string earned_by;
+    while (tier != static_cast<int>(RCA_MEDAL_PLATINUM)) {
+        const rca_event medal = wait_for_event(client, RCA_EVENT_MEDAL_EARNED);
+        REQUIRE(static_cast<int>(medal.data.medal_earned.tier) > tier);
+        tier = static_cast<int>(medal.data.medal_earned.tier);
+        earned_by = medal.data.medal_earned.api_key_name;
+    }
+    CHECK(earned_by == "TEST_FIRST_STEP");
+    rca_client_destroy(client);
+    std::error_code error;
+    std::filesystem::remove_all(std::filesystem::u8path(folder), error);
+}

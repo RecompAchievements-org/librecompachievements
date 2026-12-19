@@ -13,6 +13,11 @@
 #include <thread>
 #include <vector>
 
+// The SDK writes rca_event into the game's own copy, so it never grows within 1.x: a new event's
+// data must fit in the union's largest member, link_code, as it has since 1.0.
+static_assert(sizeof(rca_event{}.data) == sizeof(rca_event{}.data.link_code),
+              "an event's data grew rca_event, which breaks games built against SDK 1.0");
+
 namespace {
 
 constexpr const char* kGameId = "0193f19c-4a2b-7e10-8c3d-5f6a7b8c9d0e";

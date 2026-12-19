@@ -190,7 +190,9 @@ the first time:
   end of `rca_config`, `rca_session_options`, and `rca_transport` (read through
   `has_field`/`has_option`, never past the game's `struct_size`) pass; `.github/abi-check.py`
   decides what abidiff reports. Never grow a struct the SDK writes into (`rca_event`,
-  `rca_achievement`, ...). An incompatible change needs SDK 2.0.
+  `rca_achievement`, ...). A new event type may add its own member to `rca_event`'s `data` union
+  when it is no larger than `link_code` (abidiff counts that as harmless, and `tests/api_test.cpp`
+  checks the union's size). An incompatible change needs SDK 2.0.
 - **Releasing** (the owner): on a `chore/` branch, set the version in `CMakeLists.txt` (empty
   `RCA_VERSION_PRERELEASE`) and move `[Unreleased]` in `CHANGELOG.md` under a
   `[<version>] - <date>` heading, then merge `develop` into `main`. Publish a GitHub release whose
@@ -314,3 +316,6 @@ instruments, like an editor or a compiler.
   verified build, no assist toggles, and allowlisted mods. Unlocks from a fully offline session
   sync later as softcore.
 - **Unlock** — a player earning an achievement; records `build_hash` (SHA-256 of the executable).
+- **Completion medal** — the player's medal for a game, which the platform decides from their unlocks
+  (Silver, Gold, Platinum; subsets will add their own). It only goes up through play; the SDK reports
+  each rise as `RCA_EVENT_MEDAL_EARNED`, after the unlock result that caused it.

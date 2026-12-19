@@ -777,6 +777,23 @@ TEST_CASE("an unlock is sent with when it was earned, and its result updates the
     CHECK(client->unlock("NOT_IN_THE_SET") == RCA_ERROR_UNKNOWN_ACHIEVEMENT);
 }
 
+TEST_CASE("an unlock that earns a medal reports it right after its result") {
+    FakeServer server;
+    server.on(kUnlocks, {FakeServer::json(200, R"({"apiKeyName":"TEST_ONE","result":"unlocked",)"
+                                               R"("mode":"hardcore","medal":"gold"})")});
+    TemporaryFolder folder;
+    auto client = started_client(server, folder);
+
+    REQUIRE(client->unlock("TEST_ONE") == RCA_OK);
+    REQUIRE(next_event_of(*client, RCA_EVENT_UNLOCK_RESULT).has_value());
+    // Both come from the same answer, so nothing can come between them.
+    const std::optional<rca_event> medal = next_event(*client);
+    REQUIRE(medal.has_value());
+    CHECK(medal->type == RCA_EVENT_MEDAL_EARNED);
+    CHECK(std::string(medal->data.medal_earned.api_key_name) == "TEST_ONE");
+    CHECK(medal->data.medal_earned.tier == RCA_MEDAL_GOLD);
+}
+
 TEST_CASE("an exception on the worker is logged, and the unlock is still delivered") {
     FakeServer server;
     server.on(kUnlocks,
@@ -916,8 +933,8 @@ TEST_CASE("unlocks earned before the platform accepts the session go out as an o
     server.on(
         kOffline,
         {FakeServer::json(
-            200,
-            R"({"unlocks":[{"apiKeyName":"TEST_ONE","result":"unlocked","mode":"softcore"}]})")});
+            200, R"({"unlocks":[{"apiKeyName":"TEST_ONE","result":"unlocked","mode":"softcore",)"
+                 R"("medal":"silver"}]})")});
     server.on(kUnlocks, {unlock_reply("TEST_TWO", "unlocked", "hardcore")});
     TemporaryFolder folder;
     auto client = make_linked_client(server, folder);
@@ -927,6 +944,12 @@ TEST_CASE("unlocks earned before the platform accepts the session go out as an o
     const std::optional<rca_event> offline_result = next_event_of(*client, RCA_EVENT_UNLOCK_RESULT);
     REQUIRE(offline_result.has_value());
     CHECK(offline_result->data.unlock_result.state == RCA_UNLOCK_SOFTCORE);
+    // The medal the offline batch earned follows the result of the unlock that carries it.
+    const std::optional<rca_event> medal = next_event(*client);
+    REQUIRE(medal.has_value());
+    CHECK(medal->type == RCA_EVENT_MEDAL_EARNED);
+    CHECK(std::string(medal->data.medal_earned.api_key_name) == "TEST_ONE");
+    CHECK(medal->data.medal_earned.tier == RCA_MEDAL_SILVER);
 
     // Earned once the session is accepted: online, and it can be hardcore.
     REQUIRE(client->unlock("TEST_TWO") == RCA_OK);

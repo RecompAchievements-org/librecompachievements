@@ -112,7 +112,7 @@ class Client {
         std::string verification_uri;
         std::string verification_uri_complete;
         std::string username;
-        int number = 0; // expires_in_seconds, or the failure / update reason.
+        int number = 0; // expires_in_seconds, the failure / update reason, or the medal tier.
         bool hardcore = false;
         unsigned softcore_reasons = 0;
         std::vector<session::Achievement> achievements;
@@ -251,6 +251,8 @@ class Client {
     [[nodiscard]] Clock::duration scaled(Clock::duration duration) const;
     [[nodiscard]] Clock::duration backoff(int attempt) const;
     void push_event(Event event);
+    // Queues events together, so the game thread's own events can't come between them.
+    void push_events(std::vector<Event> events);
     void update_clock_offset(const HttpResponse& response);
 
     ClientSettings settings_;

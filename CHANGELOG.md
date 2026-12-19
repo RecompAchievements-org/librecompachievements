@@ -9,6 +9,14 @@ the API between releases.
 
 ## [Unreleased]
 
+### Added
+
+- Completion medals: `RCA_EVENT_MEDAL_EARNED` follows the result of an unlock that earned or raised
+  the player's medal for the game, with its tier in `data.medal_earned` (`rca_medal_tier`: Silver,
+  Gold, or Platinum), for online and offline unlocks alike. Games built against 1.0 keep working:
+  they ignore the new event, and `rca_event` keeps its size.
+- The mock server awards medals over its test achievements, by the platform's rules.
+
 ## [1.0.0] - 2026-12-10
 
 The first stable release. From now on every 1.x release keeps games built against an earlier one

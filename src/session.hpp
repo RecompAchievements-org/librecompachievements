@@ -76,6 +76,8 @@ struct UnlockResult {
     std::string api_key_name;
     std::string result; // "unlocked", "upgraded", "already", or "unknown_achievement".
     rca_unlock_state mode = RCA_UNLOCK_SOFTCORE;
+    // The medal this unlock earned or raised; empty when none, or a tier this SDK doesn't know.
+    std::optional<rca_medal_tier> medal;
 };
 
 // "en", "es", or "pt" from a language tag ("pt-BR" gives "pt"); anything else gives "en".

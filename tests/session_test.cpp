@@ -179,14 +179,31 @@ TEST_CASE("unlock and offline-session bodies, and their answers, follow the prot
     REQUIRE(result.has_value());
     CHECK(result->result == "upgraded");
     CHECK(result->mode == RCA_UNLOCK_HARDCORE);
+    CHECK_FALSE(result->medal.has_value());
     CHECK_FALSE(rca::session::parse_unlock_result(R"({"result":"unlocked"})").has_value());
 
+    // The medal it earned; null, missing, or a medal this SDK doesn't know reads as none.
+    const auto gold = rca::session::parse_unlock_result(
+        R"({"apiKeyName":"A","result":"unlocked","mode":"hardcore","medal":"gold"})");
+    REQUIRE(gold.has_value());
+    CHECK(gold->medal == RCA_MEDAL_GOLD);
+    const auto none = rca::session::parse_unlock_result(
+        R"({"apiKeyName":"A","result":"unlocked","mode":"hardcore","medal":null})");
+    REQUIRE(none.has_value());
+    CHECK_FALSE(none->medal.has_value());
+    const auto later = rca::session::parse_unlock_result(
+        R"({"apiKeyName":"A","result":"unlocked","mode":"softcore","medal":"beaten"})");
+    REQUIRE(later.has_value());
+    CHECK_FALSE(later->medal.has_value());
+
     const auto rows = rca::session::parse_offline_results(
-        R"({"unlocks":[{"apiKeyName":"A","result":"unlocked","mode":"softcore"},)"
+        R"({"unlocks":[{"apiKeyName":"A","result":"unlocked","mode":"softcore","medal":"silver"},)"
         R"({"apiKeyName":"B","result":"unknown_achievement"}]})");
     REQUIRE(rows.has_value());
     REQUIRE(rows->size() == 2);
     CHECK((*rows)[0].mode == RCA_UNLOCK_SOFTCORE);
+    CHECK((*rows)[0].medal == RCA_MEDAL_SILVER);
+    CHECK_FALSE((*rows)[1].medal.has_value());
     CHECK((*rows)[1].result == "unknown_achievement");
     CHECK_FALSE(rca::session::parse_offline_results("{}").has_value());
 }

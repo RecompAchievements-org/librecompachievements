@@ -179,6 +179,7 @@ typedef enum rca_event_type {
     RCA_EVENT_SIGNED_OUT = 8,       /**< The player's link was revoked: link again to continue */
     RCA_EVENT_UNLOCK_RESULT = 9,    /**< The platform recorded an unlock: `data.unlock_result` */
     RCA_EVENT_UNLOCK_REJECTED = 10, /**< The platform refused an unlock: `data.unlock_rejected` */
+    RCA_EVENT_MEDAL_EARNED = 11,    /**< An unlock earned or raised a medal: `data.medal_earned` */
     RCA_EVENT_TYPE_MAX_ENUM = 0x7FFFFFFF, /**< Not an event: keeps the type 32 bits wide */
 } rca_event_type;
 
@@ -235,6 +236,16 @@ typedef enum rca_unlock_outcome {
     RCA_UNLOCK_OUTCOME_ALREADY = 3,           /**< Nothing changed: the player already had it */
     RCA_UNLOCK_OUTCOME_MAX_ENUM = 0x7FFFFFFF, /**< Not an outcome: keeps the type 32 bits wide */
 } rca_unlock_outcome;
+
+/** @brief A completion medal, from lowest to highest. Later versions may add tiers (for subsets):
+ *  ignore the ones the game doesn't know.
+**/
+typedef enum rca_medal_tier {
+    RCA_MEDAL_SILVER = 1,                 /**< Every progression achievement and a win condition */
+    RCA_MEDAL_GOLD = 2,                   /**< The same, all in hardcore */
+    RCA_MEDAL_PLATINUM = 3,               /**< Every achievement in hardcore */
+    RCA_MEDAL_TIER_MAX_ENUM = 0x7FFFFFFF, /**< Not a tier: keeps the type 32 bits wide */
+} rca_medal_tier;
 
 /** @brief Why the platform refused an unlock. **/
 typedef enum rca_unlock_rejection {
@@ -297,7 +308,12 @@ typedef struct rca_event {
             const char* api_key_name;    /**< The achievement, as passed to rca_unlock() */
             rca_unlock_rejection reason; /**< Why the platform refused it */
         } unlock_rejected;               /**< For RCA_EVENT_UNLOCK_REJECTED */
-    } data;                              /**< The event's details */
+
+        struct {
+            const char* api_key_name; /**< The unlock that earned it; its result came just before */
+            rca_medal_tier tier;      /**< The player's medal for the game now */
+        } medal_earned;               /**< For RCA_EVENT_MEDAL_EARNED */
+    } data;                           /**< The event's details */
 } rca_event;
 
 /** @brief Hands the game its log lines and the next event.
@@ -526,7 +542,8 @@ RCA_API rca_unlock_state rca_unlock_state_of(const rca_client* client, const cha
  *
  *  Returns at once: show the game's own unlock popup right away from rca_achievement_at(),
  *  without waiting. The SDK sends it in order with the time it was earned, retries while the
- *  platform can't be reached, and reports RCA_EVENT_UNLOCK_RESULT (or RCA_EVENT_UNLOCK_REJECTED).
+ *  platform can't be reached, and reports RCA_EVENT_UNLOCK_RESULT (or RCA_EVENT_UNLOCK_REJECTED),
+ *  followed by RCA_EVENT_MEDAL_EARNED when the unlock earned or raised the game's completion medal.
  *  When the player already has it in a way this session can't improve, the result (outcome
  *  "already") comes without a request.
  *
