@@ -46,6 +46,13 @@ static const char* state_name(rca_unlock_state state) {
                                           : "locked";
 }
 
+static const char* medal_name(rca_medal_tier tier) {
+    return tier == RCA_MEDAL_PLATINUM ? "Platinum"
+           : tier == RCA_MEDAL_GOLD   ? "Gold"
+           : tier == RCA_MEDAL_SILVER ? "Silver"
+                                      : "a new kind of medal";
+}
+
 // Polls until an event of `type` arrives (printing every event), or `seconds` pass.
 static int wait_for(rca_client* client, rca_event_type type, rca_event* out, int seconds) {
     int waited_ms = 0;
@@ -74,6 +81,9 @@ static int wait_for(rca_client* client, rca_event_type type, rca_event* out, int
                 break;
             case RCA_EVENT_UNLOCK_REJECTED:
                 printf("> Refused: %s\n", event.data.unlock_rejected.api_key_name);
+                break;
+            case RCA_EVENT_MEDAL_EARNED:
+                printf("> Medal earned: %s\n", medal_name(event.data.medal_earned.tier));
                 break;
             default:
                 printf("> Event %d\n", (int)event.type);

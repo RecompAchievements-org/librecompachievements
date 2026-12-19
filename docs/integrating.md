@@ -171,6 +171,7 @@ void achievements_frame(void) {
         case RCA_EVENT_HARDCORE_CHANGED:   /* e.g. after an assist was turned on */
         case RCA_EVENT_UNLOCK_RESULT:      /* The platform recorded an unlock */
         case RCA_EVENT_UNLOCK_REJECTED:    /* The platform refused one */
+        case RCA_EVENT_MEDAL_EARNED:       /* An unlock earned or raised a completion medal */
         case RCA_EVENT_SIGNED_OUT:         /* The link was revoked on the website */
         case RCA_EVENT_UPDATE_REQUIRED:    /* This build can't use achievements any more */
         default:
@@ -275,6 +276,14 @@ Then, in the event loop:
   already had it) and `state`, the player's progress now (softcore or hardcore).
 - `RCA_EVENT_UNLOCK_REJECTED`: the platform refused it, usually a name that isn't in the published
   set. Log it; the player already saw your popup, so don't take it back.
+- `RCA_EVENT_MEDAL_EARNED`: right after the result of the unlock that earned it, the player's
+  completion medal for the game went up: `data.medal_earned.tier` is now `RCA_MEDAL_SILVER`
+  (every progression achievement and a win condition), `RCA_MEDAL_GOLD` (the same, all hardcore),
+  or `RCA_MEDAL_PLATINUM` (every achievement hardcore). It comes once per medal, so it's a good
+  moment for a celebration screen. Medals only go up through play, and a tier can be skipped (a
+  hardcore finish goes straight to Gold). Ignore tiers your build doesn't know: later versions add
+  some for subsets. Which achievements are progression steps and win conditions is set in the
+  developer portal.
 
 `rca_unlock()` works from `rca_session_start()` on, even before `RCA_EVENT_SESSION_STARTED`.
 Without a session it returns `RCA_ERROR_INVALID_STATE`. When the achievement list is known and the
@@ -297,8 +306,8 @@ rca_client_destroy(client); /* Ends the session and sends what it can in time */
   (softcore); those earned after it go to the session and can count as hardcore.
 - **Unsent unlocks are kept on disk** in the data folder, so they survive the game exiting or
   crashing, and are sent the next time the game runs. Their results arrive then as ordinary
-  `RCA_EVENT_UNLOCK_RESULT` events. A session the platform accepted keeps its hardcore status for
-  those late unlocks.
+  `RCA_EVENT_UNLOCK_RESULT` events (and `RCA_EVENT_MEDAL_EARNED`, after the one that completed a
+  medal). A session the platform accepted keeps its hardcore status for those late unlocks.
 - **Unlocks belong to the account they were earned with.** If the player unlinks, the SDK tries
   once to send what's waiting and then deletes the rest; if the link is revoked on the website, the
   waiting unlocks are deleted. They're never sent to another account.

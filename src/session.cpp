@@ -231,6 +231,23 @@ std::string offline_body(std::string_view session_id, std::string_view game_id,
 
 namespace {
 
+// Medals a later platform version adds (for subsets) are skipped until the SDK knows them.
+std::optional<rca_medal_tier> medal_tier(const std::string* name) {
+    if (name == nullptr) {
+        return std::nullopt;
+    }
+    if (*name == "silver") {
+        return RCA_MEDAL_SILVER;
+    }
+    if (*name == "gold") {
+        return RCA_MEDAL_GOLD;
+    }
+    if (*name == "platinum") {
+        return RCA_MEDAL_PLATINUM;
+    }
+    return std::nullopt;
+}
+
 std::optional<UnlockResult> read_unlock_result(const json::Value& row) {
     const std::string* name = string_field(row, "apiKeyName");
     const std::string* result = string_field(row, "result");
@@ -242,6 +259,7 @@ std::optional<UnlockResult> read_unlock_result(const json::Value& row) {
         *name,
         *result,
         mode != nullptr && *mode == "hardcore" ? RCA_UNLOCK_HARDCORE : RCA_UNLOCK_SOFTCORE,
+        medal_tier(string_field(row, "medal")),
     };
 }
 

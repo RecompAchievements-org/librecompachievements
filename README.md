@@ -11,9 +11,9 @@ C/C++ client SDK for [RecompAchievements](https://recompachievements.org/): achi
 for native static recompilations.
 
 > **Status: stable (1.x).** Linking a player's account, sessions (achievements, hardcore status,
-> presence, co-op parties), and unlocks work against the live platform API
-> (`https://api.recompachievements.org`, the default). Unsent unlocks are kept on disk and synced
-> when the game runs again, so offline play works too. Every 1.x release keeps games built against
+> presence, co-op parties), and unlocks (with the completion medals they earn) work against the
+> live platform API (`https://api.recompachievements.org`, the default). Unsent unlocks are kept on
+> disk and synced when the game runs again, so offline play works too. Every 1.x release keeps games built against
 > an earlier one working: see [Stability](#stability).
 
 The SDK is written in C++17 and exposes a plain C API (`include/rca/rca.h`), so any C or C++
