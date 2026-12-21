@@ -211,6 +211,10 @@ bool Client::poll(rca_event& out) {
         out.data.unlock_rejected.api_key_name = current_event_.api_key_name.c_str();
         out.data.unlock_rejected.reason = static_cast<rca_unlock_rejection>(current_event_.number);
         break;
+    case RCA_EVENT_MEDAL_EARNED:
+        out.data.medal_earned.api_key_name = current_event_.api_key_name.c_str();
+        out.data.medal_earned.tier = static_cast<rca_medal_tier>(current_event_.number);
+        break;
     case RCA_EVENT_TYPE_MAX_ENUM:
         break;
     }
@@ -328,6 +332,13 @@ void Client::log(rca_log_level level, std::string message) {
 void Client::push_event(Event event) {
     const std::scoped_lock lock(mutex_);
     events_.push_back(std::move(event));
+}
+
+void Client::push_events(std::vector<Event> events) {
+    const std::scoped_lock lock(mutex_);
+    for (Event& event : events) {
+        events_.push_back(std::move(event));
+    }
 }
 
 // Worker thread ------------------------------------------------------------------------------
@@ -1327,7 +1338,19 @@ void Client::report_unlock(const session::UnlockResult& result) {
         event.number = RCA_UNLOCK_OUTCOME_ALREADY;
     }
     event.state = result.mode;
-    push_event(std::move(event));
+    if (!result.medal) {
+        push_event(std::move(event));
+        return;
+    }
+    // The medal follows its unlock's result directly, as the API promises.
+    Event medal;
+    medal.type = RCA_EVENT_MEDAL_EARNED;
+    medal.api_key_name = result.api_key_name;
+    medal.number = *result.medal;
+    std::vector<Event> events;
+    events.push_back(std::move(event));
+    events.push_back(std::move(medal));
+    push_events(std::move(events));
 }
 
 void Client::reject_unlock(const std::string& api_key_name, rca_unlock_rejection reason) {

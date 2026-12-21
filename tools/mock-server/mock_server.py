@@ -13,7 +13,9 @@ Usage:
 
 The game key is the protocol's example key (never valid on the real platform):
   rca_gk_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
-Device links are approved by themselves after a couple of polls.
+Device links are approved by themselves after a couple of polls. Medals follow the platform's
+rules over the three test achievements (TEST_GUARDIAN is the progression step, TEST_ENDING the win
+condition): Silver when both are unlocked, Gold when both are hardcore, Platinum when all three are.
 
 Test-only endpoints (no signature):
   POST /__mock/echo            Returns the request's method, path, headers, and body as JSON.
@@ -62,6 +64,9 @@ ACHIEVEMENTS = [
      "points": 8, "rarityTier": "epic"},
 ]
 ACHIEVEMENT_NAMES = {achievement["apiKeyName"] for achievement in ACHIEVEMENTS}
+# Each achievement's kind, which decides medals; the platform keeps it to itself.
+KINDS = {"TEST_FIRST_STEP": "standard", "TEST_GUARDIAN": "progression", "TEST_ENDING": "win_condition"}
+MEDALS = [None, "silver", "gold", "platinum"]
 
 
 def now_rfc3339():
@@ -89,6 +94,7 @@ class State:
         self.sessions = {}   # session id -> {"token", "hardcore", "reasons", "ended", "startedAt"}
         self.offline = {}    # offline session id -> {"username", "unlocks", "results"}
         self.unlocks = {}    # (username, apiKeyName) -> {"softcoreAt", "hardcoreAt"}
+        self.medals = {}     # username -> medal tier (1 Silver, 2 Gold, 3 Platinum)
         self.failures = {}   # path -> list of {"status", "code", "retryAfter"}
 
 
@@ -320,6 +326,26 @@ class Handler(BaseHTTPRequestHandler):
             return "upgraded"
         return "already"
 
+    def raise_medal(self, username):
+        """The medal the player's unlocks now earn, if it's higher than the one they hold."""
+        held = {name: record for (player, name), record in STATE.unlocks.items()
+                if player == username}
+
+        def finished(hardcore):
+            done = [name for name in held if not hardcore or held[name]["hardcoreAt"]]
+            steps = [name for name, kind in KINDS.items() if kind == "progression"]
+            wins = [name for name, kind in KINDS.items() if kind == "win_condition"]
+            return all(name in done for name in steps) and any(name in done for name in wins)
+
+        if all(name in held and held[name]["hardcoreAt"] for name in KINDS):
+            tier = 3
+        else:
+            tier = 2 if finished(True) else 1 if finished(False) else 0
+        if tier <= STATE.medals.get(username, 0):
+            return None
+        STATE.medals[username] = tier
+        return MEDALS[tier]
+
     def unlock(self, username, session):
         name = self.json.get("apiKeyName")
         earned_at = parse_rfc3339(self.json.get("earnedAt"))
@@ -333,8 +359,9 @@ class Handler(BaseHTTPRequestHandler):
         with STATE.lock:
             hardcore = session["hardcore"]
             result = self.record_unlock(username, name, hardcore)
+            medal = self.raise_medal(username) if result != "already" else None
         self.send_json(200, {"apiKeyName": name, "result": result,
-                             "mode": "hardcore" if hardcore else "softcore"})
+                             "mode": "hardcore" if hardcore else "softcore", "medal": medal})
 
     def offline_session(self, username):
         session_id = self.json.get("sessionId")
@@ -345,15 +372,25 @@ class Handler(BaseHTTPRequestHandler):
                 # The same session sent again records nothing new; another's ID is refused.
                 if recorded is None or recorded["username"] != username:
                     return self.send_problem(400)
-                return self.send_json(200, {"unlocks": recorded["results"]})
+                # A medal is reported once, never again on a retry.
+                return self.send_json(200, {"unlocks": [dict(row, medal=None)
+                                                        for row in recorded["results"]]})
+            last_recorded = None
             for unlock in self.json.get("unlocks", []):
                 name = unlock.get("apiKeyName")
                 if name not in ACHIEVEMENT_NAMES:
-                    results.append({"apiKeyName": name, "result": "unknown_achievement"})
+                    results.append({"apiKeyName": name, "result": "unknown_achievement",
+                                    "mode": None, "medal": None})
                     continue
-                results.append({"apiKeyName": name,
-                                "result": self.record_unlock(username, name, False),
-                                "mode": "softcore"})
+                result = self.record_unlock(username, name, False)
+                if result != "already":
+                    last_recorded = len(results)
+                results.append({"apiKeyName": name, "result": result, "mode": "softcore",
+                                "medal": None})
+            # The batch's last recorded unlock carries the medal it earned.
+            medal = self.raise_medal(username) if last_recorded is not None else None
+            if medal:
+                results[last_recorded]["medal"] = medal
             STATE.offline[session_id] = {
                 "username": username, "results": results,
                 "unlocks": [unlock.get("apiKeyName") for unlock in self.json.get("unlocks", [])]}

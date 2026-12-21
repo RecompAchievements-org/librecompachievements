@@ -9,6 +9,19 @@ the API between releases.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-21
+
+Completion medals reach the game. The API and ABI changed only compatibly and the unlock queue
+format is unchanged, so games built against 1.0 keep working.
+
+### Added
+
+- Completion medals: `RCA_EVENT_MEDAL_EARNED` follows the result of an unlock that earned or raised
+  the player's medal for the game, with its tier in `data.medal_earned` (`rca_medal_tier`: Silver,
+  Gold, or Platinum), for online and offline unlocks alike. Games built against 1.0 keep working:
+  they ignore the new event, and `rca_event` keeps its size.
+- The mock server awards medals over its test achievements, by the platform's rules.
+
 ## [1.0.0] - 2026-12-10
 
 The first stable release. From now on every 1.x release keeps games built against an earlier one
@@ -128,7 +141,8 @@ started without a connection can't play a fully offline session yet. Both come w
 - CI on Linux (GCC and Clang), the Steam Runtime, macOS, and Windows, with sanitizers, clang-tidy,
   and clang-format checks.
 
-[Unreleased]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.3...v1.0.0
 [1.0.0-alpha.3]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.2...v1.0.0-alpha.3
 [1.0.0-alpha.2]: https://github.com/RecompAchievements-org/librecompachievements/compare/v1.0.0-alpha.1...v1.0.0-alpha.2
